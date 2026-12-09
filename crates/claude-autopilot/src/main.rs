@@ -5,6 +5,7 @@
 mod client;
 mod control;
 mod cswap;
+mod leader;
 mod locate;
 mod log;
 mod pty;
@@ -22,6 +23,9 @@ use std::process::{Command, ExitCode};
 use claude_autopilot_core::launch::{self, Invocation, Launch};
 
 fn main() -> ExitCode {
+    if leader::is_leader() {
+        return ExitCode::from(leader::run());
+    }
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let lossy: Vec<String> = args
         .iter()

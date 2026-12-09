@@ -21,14 +21,18 @@ impl RawMode {
         let saved = termios::tcgetattr(fd)?;
         let mut raw = saved.clone();
         raw.make_raw();
-        termios::tcsetattr(fd, OptionalActions::Flush, &raw)?;
+        // Drain, not Flush: keys typed before this (ahead of the session's
+        // start, or just after `fg`) belong to the session.
+        termios::tcsetattr(fd, OptionalActions::Drain, &raw)?;
         Ok(Self { saved })
     }
 }
 
 impl Drop for RawMode {
     fn drop(&mut self) {
-        // Nothing useful to do if this fails: the process is ending anyway.
+        // Flush: raw input still unread (a terminal's reply to the session's
+        // query) would otherwise reach the shell as typed text. Nothing
+        // useful to do if this fails: the process is ending or stopping.
         let _ = termios::tcsetattr(stdin(), OptionalActions::Flush, &self.saved);
     }
 }

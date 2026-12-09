@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D23**. Newest first. Grep, never read whole:
+**Max: D24**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,27 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D24 · 2026-12-10 · A session leader on the pty for Ctrl-Z; raw mode entered with a drain
+
+**Decision.** The wrapper starts this binary as `claude-autopilot-leader`
+on the pty, and the leader runs claude in a foreground process group of
+its own (B1). Raw mode is entered with `TCSADRAIN`, left with
+`TCSAFLUSH`. **Why.** Claude Code suspends by raising SIGTSTP on itself,
+which Linux discards for an orphaned group, and claude's group is
+orphaned whenever its parent is in another session: only a parent inside
+the pty's session fixes that, and the wrapper cannot be in two sessions.
+The leader is a mode of the same binary (no second artefact to install)
+selected by `argv[0]` (an argument would collide with a prompt), and it
+needs no new `unsafe`: `process_group(0)` and `tcsetpgrp` from the group
+that holds the terminal are safe calls. It costs 144 kB private memory
+and no idle CPU. A flush on entry dropped keys typed just after `fg`.
+**Rejected.** Catching 0x1a in the wrapper (Claude Code decides what
+Ctrl-Z means in raw mode, and the stop would still be discarded); a
+hidden subcommand (`claude __leader` would no longer be a prompt);
+setting the foreground from claude's side in `pre_exec` (a second
+`unsafe` block). **Source.** B1; D23 (B1 next); user, 2026-12-10: "make
+the decisions for me".
 
 ## D23 · 2026-12-10 · B3 waits for a real dropped command; B1 goes first
 

@@ -16,9 +16,9 @@ Phases (default: compact and wait, in this order; the others only when named):
             every Claude Code session of the user's: ask first. The account
             the run started on is switched back to at the end, whatever
             happened.
-  idle      With nothing to do, the wrapper uses no CPU over 60 s (its
-            utime + stime in /proc do not move) and its RSS is under 5 MB
-            (I6).
+  idle      With nothing to do, the wrapper and its leader each use no
+            CPU over 60 s (utime + stime in /proc do not move) and have an
+            RSS under 5 MB (I6).
   poweroff  The session starts with CLAUDE_AUTOPILOT_POWEROFF=1 and
             POWEROFF_DELAY=10s, and a fake `systemctl` first on PATH (the
             run refuses to start otherwise): Claude runs `request poweroff`;
@@ -284,21 +284,28 @@ if "idle" in phases:
     until(lambda: status().get("state") == "Idle", 120, "Idle before the measure")
     time.sleep(10)  # past the last turn's status line refreshes
 
-    def cpu_ticks():
-        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    # The wrapper's one child is the leader (claude's parent on the pty).
+    leader = int(open(f"/proc/{pid}/task/{pid}/children").read().split()[0])
+    procs = {"wrapper": pid, "leader": leader}
+
+    def cpu_ticks(p):
+        f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
         return int(f[11]) + int(f[12])  # utime, stime (fields 14 and 15)
 
-    def rss_kb():
-        m = re.search(r"VmRSS:\s+(\d+) kB", open(f"/proc/{pid}/status").read())
+    def rss_kb(p):
+        m = re.search(r"VmRSS:\s+(\d+) kB", open(f"/proc/{p}/status").read())
         return int(m.group(1))
 
-    start, events = cpu_ticks(), wlog().count("\n")
+    start, events = {n: cpu_ticks(p) for n, p in procs.items()}, wlog().count("\n")
     time.sleep(60)
-    ticks, lines = cpu_ticks() - start, wlog().count("\n") - events
+    lines = wlog().count("\n") - events
     hz = os.sysconf("SC_CLK_TCK")
-    ev(f"wrapper pid {pid}: {ticks} ticks of CPU (1/{hz} s) and {lines} log lines in 60 s; RSS {rss_kb()} kB")
-    check(ticks == 0, "no CPU over 60 s while idle")
-    check(rss_kb() < 5 * 1024, "RSS under 5 MB")
+    ev(f"{lines} log lines in 60 s")
+    for name, p in procs.items():
+        ticks = cpu_ticks(p) - start[name]
+        ev(f"{name} pid {p}: {ticks} ticks of CPU (1/{hz} s) in 60 s; RSS {rss_kb(p)} kB")
+        check(ticks == 0, f"{name}: no CPU over 60 s while idle")
+        check(rss_kb(p) < 5 * 1024, f"{name}: RSS under 5 MB")
 
 if "poweroff" in phases:
     check("poweroff: allowed (CLAUDE_AUTOPILOT_POWEROFF=1)" in wlog(), "poweroff allowed at start")

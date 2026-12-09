@@ -1,8 +1,9 @@
 //! Pass-through (I1): the session sees a terminal, its arguments, its size and resizes; keys reach it; its exit status comes back.
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-use rustix::process::Signal;
+use rustix::process::{Pid, Signal, WaitOptions};
 
 use crate::harness::{fake_claude, set_size, start};
 
@@ -82,15 +83,28 @@ fn not_a_terminal_execs_the_real_claude_directly() {
 }
 
 #[test]
-fn ctrl_z_leaves_the_session_running() {
-    // The session leads its own session and its parent (the wrapper) is in
-    // another, so Linux treats its process group as orphaned and ignores the
-    // terminal's SIGTSTP: Ctrl-Z does nothing, as under tmux. It must not
-    // hang or kill anything either. Full suspend support: backlog B1.
+fn ctrl_z_suspends_the_session_and_fg_resumes_it() {
+    // The fake reads a cooked terminal, so Ctrl-Z makes the kernel send its
+    // group SIGTSTP: the same stop real Claude Code raises on itself.
     let fake = fake_claude("suspend");
     let mut w = start(&fake, &[], 24, 80);
     w.expect("READY");
     w.send(b"\x1a");
+    let pid = Pid::from_child(&w.child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = rustix::process::waitpid(Some(pid), WaitOptions::NOHANG | WaitOptions::UNTRACED)
+            .expect("the wrapper is this test's child");
+        if st.is_some_and(|(_, st)| st.stopped()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Ctrl-Z did not stop the wrapper");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What a shell's `fg` sends.
+    w.signal(Signal::CONT);
+    // At once: keys typed right after `fg`, before raw mode is back, still
+    // reach the session.
     w.send(b"after\r");
     w.expect("GOT:after");
     w.send(b"exit\r");

@@ -21,8 +21,9 @@ pub struct Pty {
 }
 
 impl Pty {
-    /// Starts `program` with `args` on a new pty of `size`, in a new session
-    /// whose controlling terminal is the pty: job control, `SIGWINCH` on
+    /// Starts `program` with `args` on a new pty of `size`, under this
+    /// binary as its session leader (`leader`) in a new session whose
+    /// controlling terminal is the pty: job control, Ctrl-Z, `SIGWINCH` on
     /// resize and `/dev/tty` work as on a real terminal.
     pub fn spawn(
         program: &Path,
@@ -44,7 +45,10 @@ impl Pty {
         if let Some(ws) = size {
             rustix::termios::tcsetwinsize(&slave, ws)?;
         }
-        let mut cmd = Command::new(program);
+        // /proc/self/exe, not a path: it still runs this binary if an
+        // upgrade replaced the file during the session.
+        let mut cmd = Command::new("/proc/self/exe");
+        cmd.arg0(crate::leader::ARG0).arg(program);
         for key in env_remove {
             cmd.env_remove(key);
         }

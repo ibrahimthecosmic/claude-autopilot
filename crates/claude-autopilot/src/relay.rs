@@ -230,8 +230,8 @@ fn resize(pty: &Pty) -> Option<rustix::termios::Winsize> {
 }
 
 /// Handles a `SIGCHLD`: the session exited (its status), or stopped (Ctrl-Z
-/// inside Claude Code: hand the terminal back to the shell by stopping
-/// ourselves, and resume both on `fg`).
+/// inside Claude Code stopped claude, then its leader: hand the terminal
+/// back to the shell by stopping ourselves, and resume both on `fg`).
 fn reap(pid: Pid, raw: &mut Option<RawMode>, pty: &Pty) -> io::Result<Option<u8>> {
     loop {
         let Some((_, st)) =
@@ -265,7 +265,9 @@ fn wait_exit(pid: Pid) -> io::Result<u8> {
     }
 }
 
-fn exit_code(st: rustix::process::WaitStatus) -> Option<u8> {
+/// The status to report for a process that ended: its code, or 128 + the
+/// signal that killed it.
+pub(crate) fn exit_code(st: rustix::process::WaitStatus) -> Option<u8> {
     if let Some(code) = st.exit_status() {
         return Some(u8::try_from(code & 0xff).unwrap_or(1));
     }

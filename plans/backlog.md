@@ -11,21 +11,6 @@ numbering; moved back to Open when work starts).
 
 ## Open
 
-### B1 · Ctrl-Z does not suspend a wrapped session
-
-Under the wrapper the session leads its own session; its parent (the
-wrapper) is in another, so Linux treats its process group as orphaned and
-ignores SIGTSTP (only SIGSTOP stops it), the same as under tmux. Plain
-`claude` suspends on Ctrl-Z, so this is a gap in I1.
-**Candidate fix:** a session-leader helper: the wrapper starts
-`claude-autopilot __leader` on the pty (setsid, TIOCSCTTY, the existing
-`pre_exec`); the helper spawns claude with `process_group(0)` and gives it
-the foreground (`tcsetpgrp`), so claude's group has a parent in its session.
-On claude stopping, the helper stops itself with SIGSTOP; the wrapper sees
-it stopped, restores the terminal and stops itself; on SIGCONT the chain
-reverses. Cost: one extra small process per session. Test:
-`passthrough::ctrl_z_leaves_the_session_running` becomes a suspend/resume test.
-
 ### B2 · Does `autoContinueAtUsageLimit: false` take effect from `--settings`?
 
 The wrapper sets it in its `--settings` file so that Claude Code does not

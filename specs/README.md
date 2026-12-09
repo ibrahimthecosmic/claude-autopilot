@@ -52,6 +52,7 @@ alike: one term, one meaning.
 | ---- | ------- |
 | wrapper | the `claude-autopilot` process that owns the terminal and the pty |
 | session | the real `claude` process the wrapper runs |
+| leader | this binary run as `claude-autopilot-leader` on the pty: the session's parent, so that Ctrl-Z can stop it |
 | turn | Claude working on one prompt: `UserPromptSubmit` to `Stop` |
 | Starting / Busy / Settling / Idle / Compacting / Waiting | the planner's turn state |
 | control socket | the wrapper's Unix socket; `CLAUDE_AUTOPILOT_SOCK` |

@@ -57,15 +57,21 @@ wrapper owns the terminal.
 ### Processes and channels
 
 ```
-terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
+terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ leader ─ claude (real binary)
                  ▲  control socket                 │ hooks, status line,
                  └──────────────────────────────────┘ Bash tool (requests)
 ```
 
 - **Wrapper**: the long-lived process. Owns the pty master, the user's
   terminal (raw mode) and the **control socket**. Runs the planner.
-- **Session**: the real `claude` process, child of the wrapper, on the pty
-  slave as its controlling terminal.
+- **Leader**: this binary again, run by the wrapper as
+  `claude-autopilot-leader` (its `argv[0]`, never an argument: those are
+  claude's). It leads a new session whose controlling terminal is the pty
+  slave and runs the session as its only child; it does nothing else (no
+  socket, no log, no settings). It exists so that Ctrl-Z works: see
+  "Real binary and pass-through".
+- **Session**: the real `claude` process, child of the leader, in a
+  process group of its own that is the pty's foreground group.
 - **Runtime directory**: `$XDG_RUNTIME_DIR/claude-autopilot/`, else
   `/tmp/claude-autopilot-<uid>/`; created 0700 and refused (wrapper runs as
   plain pass-through, logged) if it exists with another owner or mode.
@@ -144,10 +150,29 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   is restored on every exit path (normal exit, signal, panic). The pty
   takes the terminal's size at start and on every `SIGWINCH`.
 - **Signals**: `SIGHUP`, `SIGTERM` and `SIGINT` are forwarded to the
-  session. When the session exits, the wrapper restores the terminal and
+  session (through the leader). When the session exits, the wrapper restores the terminal and
   exits with the session's status (128 + signal for a killed session).
-- **Ctrl-Z** does not suspend the session (its process group is orphaned;
-  Linux ignores SIGTSTP for it, as under tmux): B1.
+- **Ctrl-Z** suspends the session, as under plain claude. A process
+  group whose parent is in another session is orphaned and Linux
+  discards SIGTSTP for it, so claude must not be the wrapper's child: its
+  parent is the leader, in the same session. The leader puts claude in a
+  new process group, gives it the terminal (`tcsetpgrp`, while the
+  leader's own group still holds it), and waits on it with `WUNTRACED`.
+  When claude stops by SIGTSTP or SIGSTOP, the leader stops itself
+  (SIGSTOP); the wrapper sees the leader stopped, restores the terminal
+  and stops itself (SIGSTOP), and the shell has the terminal. On `fg`
+  (SIGCONT) the wrapper re-enters raw mode, sends the pty the terminal's
+  size and continues the leader, which continues claude's group. A stop
+  by SIGTTIN or SIGTTOU (claude touched the terminal before it was
+  foreground) is no suspend: the leader continues claude at once.
+  Raw mode is entered without flushing input (`TCSADRAIN`), so keys
+  typed just before the session starts or just after `fg` reach it; it
+  is left with a flush (`TCSAFLUSH`), so unread raw input never reaches
+  the shell.
+- The leader forwards `SIGHUP`, `SIGTERM` and `SIGINT` to claude and
+  exits with claude's status in the same form the wrapper reports
+  (128 + signal for a killed claude), so the wrapper's status is
+  claude's.
 
 ### Hooks and status line (installed through `--settings`)
 
@@ -675,6 +700,10 @@ and `CLAUDE_AUTOPILOT_CLAUDE`).
   `CLAUDE_AUTOPILOT_SOCK` (the wrapper owns the context notice); the
   `handoff` skill runs `claude-autopilot request compact` instead of
   printing a `/compact` line when under autopilot.
+- Claude Code on Ctrl-Z (raw mode, so no terminal SIGTSTP) leaves its
+  terminal modes and raises SIGTSTP on itself: under the wrapper's direct
+  child it kept running, under a leader it stopped (signal 20). Probed
+  with Claude Code 2.1.340 (B1, a scratch prototype in Python).
 
 ## Acceptance
 
@@ -685,7 +714,7 @@ Tests are named when the milestone that builds them opens.
   `keys_reach_the_session_in_raw_mode`, `resize_reaches_the_session`,
   `sigterm_is_forwarded_and_reported_as_128_plus_signal`,
   `not_a_terminal_execs_the_real_claude_directly`,
-  `ctrl_z_leaves_the_session_running`; the launch rule:
+  `ctrl_z_suspends_the_session_and_fg_resumes_it`; the launch rule:
   `crates/claude-autopilot-core/src/launch.rs` tests and
   `crates/claude-autopilot-core/tests/it/launch.rs`.
 - Channels (M2): `crates/claude-autopilot/tests/it/channel.rs`:
@@ -822,5 +851,8 @@ Tests are named when the milestone that builds them opens.
   `request_poweroff_reports_loginds_answer`,
   `poweroff_runs_systemctl_after_the_delay`; the agent guide's poweroff
   sentence: `session_start_prints_the_agent_guide_and_the_handoff_line`.
-- Idle wrapper (M5): 0% CPU over 60 s, RSS < 5 MB, measured from `/proc`
-  by `scripts/live-check idle` on a real session.
+- Idle wrapper and leader (M5; the leader since B1): each 0% CPU over
+  60 s and RSS < 5 MB, measured from `/proc` by `scripts/live-check idle`
+  on a real session. With the fake claude (release build, B1): wrapper
+  RSS 2.9 MB, leader 2.5 MB of which 144 kB private (the rest the shared
+  binary and libc), 0 CPU ticks idle.
