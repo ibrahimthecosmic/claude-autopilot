@@ -1,0 +1,27 @@
+# M3 — Compaction: requests, notices, continue, waits
+
+Status: In progress · Branch: `m3-compaction` · Opened 2026-12-09
+
+## Goal
+Compaction: requests, context notice, continue, wait conditions;
+agentic-workflow integration. The wrapper now types: `/compact` with
+Claude's instructions, then a continue message, or nothing and a wait
+woken by a pid exit, a file or a timeout.
+
+## Exit gate
+e2e with fake claude; live: one real early compaction ends with Claude
+continuing from its handoff, and one `--then wait` woken by a pid exit.
+
+## Tasks
+- [ ] T1 Spec gaps found at opening, fixed (`spec` skill), logged as a D-entry where a choice was made: how a hook's printed output travels back in the wrapper's reply; the configuration M3 reads (`HANDOFF_AT`, `CONTEXT_WINDOW`, `IDLE_GUARD`, the config file and `.claude/aw/config` format; the rest of "Configuration" stays M5); the agent guide, notice and fallback texts; staging (`request poweroff` M5, the quota notice M4); the re-type-after-transcript rule; Acceptance names M3's tests — done when the spec says so; touches `specs/`.
+- [ ] T2 Core: requests — `request compact|cancel` arguments parsed (pure), protocol messages for them, the one pending slot (replace says so), rejections (Compacting, > 10,000 characters, `--wait-*` without `--then wait`), `status` showing the pending request and waits — done when unit tests cover each rule; touches `claude-autopilot-core`.
+- [ ] T3 Core: typing and compaction in the planner — `Type` actions under the typing rules (Idle/Waiting, 3 s since an event, `IDLE_GUARD`, clean input line or Ctrl-U first, Vim off, text then `\r` after 500 ms), `PreCompact` (wrapper's, user's, auto with pending or fallback instructions), Compacting until `PostCompact`/`SessionStart(compact)` (10 min cap, `StopFailure` fails it), the continue message, no blind retries (60 s / 30 s) — done when unit tests cover each rule in "Typing" and "Compaction"; touches `claude-autopilot-core`.
+- [ ] T4 Core: notices and hook output — context notice (`HANDOFF_AT` clamped to 85%, again every 10%), failure notices, at most 3 deliveries 2 min apart, held while a compact is pending or Compacting, cleared on compaction; delivered as `additionalContext` (`UserPromptSubmit`, `PostToolUse`) or a `Stop` block; never to subagent events; the agent guide on `SessionStart` and the post-compact handoff line — done when unit tests cover each; touches `claude-autopilot-core`.
+- [ ] T5 Core: waits — `--then wait` arms pid, file and timeout (12 h default); the wake message typed once under the typing rules; other turns do not cancel it, `cancel` or a new request does; the 60 s wall-clock wake only while waiting — done when unit tests cover each; touches `claude-autopilot-core`.
+- [ ] T6 Binary: the `request` CLI (`--file` or stdin, the pidfd opened at request time and passed with `SCM_RIGHTS`, exits 0/1/2/3), hook clients printing the wrapper's output, the configuration loaded and logged — done when tests cover each; touches `claude-autopilot` (rustix `net` feature, no new crate).
+- [ ] T7 Binary: the loop performs the new actions — typing into the pty, the pidfd and inotify waits, the wall-clock timer; e2e with the fake claude: a requested compaction types `/compact`, returns the instructions to `PreCompact` and types the continue message once; `--then wait` wakes once on a pid exit; a notice reaches the fake through a hook — done when the tests named in the spec pass; touches `claude-autopilot`.
+- [ ] T8 agentic-workflow integration: `context-watch.sh` silent under `CLAUDE_AUTOPILOT_SOCK`; the `handoff` skill runs `claude-autopilot request compact` instead of printing a `/compact` line when under autopilot — in this repository's `.claude/` and in agentic-workflow's template (another repository: ask before committing there).
+- [ ] T9 Live check (user): one real early compaction ends with Claude continuing from its handoff; one `--then wait` woken by a pid exit; README "Status" updated.
+
+## Notes
+- The binary already depends on rustix: `pidfd_open` (process), inotify (fs) and `SCM_RIGHTS` (net, a feature to enable) cover T6/T7 without a new crate.
