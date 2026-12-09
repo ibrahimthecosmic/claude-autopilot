@@ -6,20 +6,20 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- M5 (poweroff, install, release) in progress on `m5-release`: `plans/milestones/M5-release.md`.
-- M4 done 2026-12-09 (usage limits, account switching, the account-move dialog; live switch checked). M3, M2, M1 done; v0.1.0 released (M1 only).
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D22. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (transcript check before a retype), B4 (the dialog answer live, at M5).
-- Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
+- M5 done 2026-12-10 (poweroff, install check, live idle and poweroff checks); M1–M4 done. v0.2.0 is the first release with every milestone.
+- Design: `specs/autopilot.md` (Implemented). Decisions D1–D22. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (transcript check before a retype), B4 (the dialog answer live: pair 2 ↔ 4 approved, waits for usage figures that make the wrapper pick it).
+- Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12); `scripts/install-check TAG` runs the README's install line in a clean shell.
 
 ## In flight
 
-- M5: T1–T5 done (poweroff built; 0.2.0, README, install-check); T6: idle and poweroff live checks passed; B4 waits for the user's target account.
+- None.
 
 ## Next
 
-1. M5 T2–T6, then close: push and tag v0.2.0 only with the user's go-ahead.
-2. At the first real usage limit: check the log for `StopFailure` with `rate_limit` (B2, D19).
+1. At the first real usage limit: check the log for `StopFailure` with `rate_limit` (B2, D19).
+2. B4 when account 4's highest window is above account 2's: `scripts/live-check --warn-at N switch`.
+3. Backlog: B1, B3.
 
 ## Waiting on the user
 
-- B4 at M5: a live switch to an unapproved pair needs the user to approve the target account.
+- None.

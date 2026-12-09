@@ -61,6 +61,11 @@ showed. **Candidate resolution:** at M5's live check, a `live-check
 switch` run to an unapproved pair (the user approves the target account
 first: a switch moves all their sessions), expecting the log lines
 "account-move dialog shown" … "Enter on \"Continue\"" and the held message
-submitted.
+submitted. *M5 (2026-12-10):* the user approved the pair 2 ↔ 4, but the
+wrapper chooses the available account with the lowest window, and with
+1 at 0%/19%, 2 at 85%/45% and 4 (active) at 68%/84% no `QUOTA_WARN_AT`
+makes it pick 2 from 4. Run it when 4's highest window is above 2's
+(`live-check --warn-at N switch` with N between them), or from 2 once 2's
+is above 4's.
 
 ## Parked
