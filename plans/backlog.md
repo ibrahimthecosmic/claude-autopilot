@@ -33,8 +33,10 @@ continue by itself at a usage limit (the wrapper handles limits). Claude
 Code's settings reference scopes the key to user and managed settings, and
 `/config` does not show it, so the M2 live probe could not see whether the
 flag applies (D15). It matters once the wrapper acts on limits.
-**Candidate resolution:** in M4, run a wrapped session up to a real usage
-limit and watch whether Claude Code continues by itself after the reset.
+**Candidate resolution:** the first real usage limit under the wrapper
+(D19: not forced in M4): its log shows `rate limit hit on account N`
+when `StopFailure(rate_limit)` fires; watch whether Claude Code also
+continues by itself after the reset.
 If it does, the wrapper must treat Claude Code's own continue as a turn
 (no double continue, I3), or the user sets the key in their user settings
 (a decision for the user: the wrapper never edits them).

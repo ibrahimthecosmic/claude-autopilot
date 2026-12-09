@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Live check: drives a real Claude Code session under the wrapper and checks what it typed.
 
-  scripts/live-check [--model haiku] [--dir DIR] [phase ...]
+  scripts/live-check [--model haiku] [--dir DIR] [--warn-at N] [phase ...]
 
-Phases (default: all, in this order):
+Phases (default: compact and wait, in this order; switch only when named):
   compact   Claude writes a handoff and asks for a compaction; the wrapper
             types /compact, then the continue message; Claude resumes from
             the handoff.
   wait      Claude asks for a compaction with --then wait --wait-pid; nothing
             is typed while the process runs; its exit wakes Claude once.
+  switch    With QUOTA_WARN_AT=N (--warn-at, required), the current account
+            counts as exhausted; Claude asks for a compaction, the wrapper
+            switches with the real cswap and continues, and the next turn's
+            status line shows the new account's figures. A switch moves
+            every Claude Code session of the user's: ask first. The account
+            the run started on is switched back to at the end, whatever
+            happened.
 
 Builds the release binary first and puts it first on PATH, so the session's
 `claude-autopilot` is this tree's. Uses your real Claude Code login: each run
@@ -26,11 +33,15 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("--model", default="haiku")
 ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "claude-autopilot-live"))
-ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait (default: both)")
+ap.add_argument("--warn-at", type=int, help="QUOTA_WARN_AT for the session (the switch phase)")
+ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait, switch (default: compact wait)")
 args = ap.parse_args()
 phases = args.phases or ["compact", "wait"]
-if set(phases) - {"compact", "wait"}:
-    ap.error(f"unknown phase: {', '.join(sorted(set(phases) - {'compact', 'wait'}))}")
+KNOWN = {"compact", "wait", "switch"}
+if set(phases) - KNOWN:
+    ap.error(f"unknown phase: {', '.join(sorted(set(phases) - KNOWN))}")
+if "switch" in phases and not args.warn_at:
+    ap.error("the switch phase needs --warn-at below the current account's highest window")
 
 BASE = args.dir
 PROJ, STATE = f"{BASE}/proj", f"{BASE}/state"
@@ -64,7 +75,9 @@ if subprocess.run(["cargo", "build", "-q", "--release", "-p", "claude-autopilot"
 # wrapper variables, and the wrapper's settings at their defaults.
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(("CLAUDE_AUTOPILOT", "CLAUDECODE", "CLAUDE_CODE"))
-       and k not in ("IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW")}
+       and k not in ("IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW", "QUOTA_WARN_AT", "RESET_MARGIN", "CSWAP")}
+if args.warn_at:
+    env["QUOTA_WARN_AT"] = str(args.warn_at)
 env["PATH"] = f"{REPO}/target/release:" + env["PATH"]
 env["XDG_STATE_HOME"] = STATE
 env.setdefault("TERM", "xterm-256color")
@@ -200,6 +213,50 @@ if "wait" in phases:
     until(lambda: status().get("state") == "Idle", 120, "Idle again")
     time.sleep(40)
     check(typed("Autopilot: pid") == 1, "wake typed once")
+
+if "switch" in phases:
+    start_account = status().get("account")
+    ev(f"current account: {start_account}")
+    try:
+        with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
+            f.write("Task: append a line DELTA to notes.txt, then reply DONE. Nothing else.\n")
+        with open(f"{PROJ}/.tmp/compact.md", "w") as f:
+            f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
+        # A first turn, so the status line reports this account's figures.
+        say("Reply with the single word READY and nothing else.")
+        until(lambda: status().get("state") == "Idle"
+              and (status().get("snapshot") or {}).get("seven_day", {}).get("used_percentage") is not None,
+              180, "a snapshot with usage figures")
+        before = status()["snapshot"]
+        ev(f"figures before: five_hour {before['five_hour']['used_percentage']}%, "
+           f"seven_day {before['seven_day']['used_percentage']}%")
+        say("Run exactly this shell command and then end your turn with the one-word reply WAITING "
+            "(do not touch notes.txt): claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
+        compacts += 1
+        until(lambda: typed("/compact") >= compacts, 240, "/compact typed")
+        until(lambda: "switched from account" in wlog(), 240, "the wrapper switched accounts")
+        ev(next((l for l in wlog().splitlines() if "switched from account" in l), ""))
+        until(lambda: "DELTA" in notes(), 240, "continued after the switch")
+        until(lambda: status().get("state") == "Idle", 120, "Idle again")
+        time.sleep(5)
+        after = status()
+        snap = after.get("snapshot") or {}
+        ev(f"account now {after.get('account')}; figures after: five_hour "
+           f"{snap.get('five_hour', {}).get('used_percentage')}%, seven_day "
+           f"{snap.get('seven_day', {}).get('used_percentage')}%")
+        check(after.get("account") not in (None, start_account), "status shows the new account")
+        check(snap.get("five_hour") != before["five_hour"] or snap.get("seven_day") != before["seven_day"],
+              "the next turn's status line shows the new account's figures")
+        check(all((snap.get(w) or {}).get("used_percentage", 100) < args.warn_at for w in ("five_hour", "seven_day")),
+              f"the new account's windows are under {args.warn_at}%")
+        check(typed("Autopilot: compaction done") >= 1, "continue message typed")
+    finally:
+        if start_account is not None:
+            r = subprocess.run([os.environ.get("CSWAP", "cswap"), "switch", str(start_account)],
+                               capture_output=True, text=True)
+            ev(f"switched back to account {start_account}: exit {r.returncode}")
+        else:
+            ev("the starting account was unknown: not switched back; check `cswap status`")
 
 check(typed("/compact") == compacts, f"/compact typed {compacts} time(s)")
 os.write(fd, b"/exit")

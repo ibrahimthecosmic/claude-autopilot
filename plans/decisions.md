@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D18**. Newest first. Grep, never read whole:
+**Max: D19**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,21 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D19 · 2026-12-09 · The rate-limit probe waits for a real limit
+
+**Decision.** M4 closes without the exit gate's probe that
+`StopFailure(rate_limit)` fires under the wrapper's
+`autoContinueAtUsageLimit: false`; B2 stays open and the first real limit
+hit under the wrapper answers it (its log line `rate limit hit on
+account N`, or its absence followed by Claude Code continuing by
+itself). The live check covers the real switch only (`scripts/live-check
+--warn-at N switch`). **Why.** No account was at its limit, and getting
+one there means burning an account's quota on purpose and leaving it
+unusable until the reset. **Rejected.** Burning account quota with a
+scripted loop; keeping M4 open until a limit hits in normal use.
+**Source.** User, 2026-12-09, at M4's T7: "Defer to the first real limit
+(Recommended)"; "Yes, switch to 1 and back (Recommended)".
 
 ## D18 · 2026-12-09 · Limits settled at M4's opening
 
