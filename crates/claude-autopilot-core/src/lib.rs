@@ -4,4 +4,13 @@
 //! everything here is testable without a terminal, a socket or a clock.
 //! Spec: specs/autopilot.md "Design".
 
+pub mod field;
+pub mod hook;
+pub mod keys;
 pub mod launch;
+pub mod planner;
+pub mod protocol;
+pub mod settings;
+pub mod snapshot;
+pub mod status;
+pub mod utc;

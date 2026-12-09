@@ -1,10 +1,15 @@
-//! The `claude-autopilot` binary: runs the real claude, wrapped under a pty or exec'd directly.
+//! The `claude-autopilot` binary: runs the real claude, wrapped under a pty or exec'd directly, or one of its client subcommands.
 //!
 //! Spec: specs/autopilot.md "Real binary and pass-through".
 
+mod client;
+mod control;
 mod locate;
+mod log;
 mod pty;
 mod relay;
+mod runtime;
+mod settings;
 mod term;
 
 use std::ffi::OsString;
@@ -15,13 +20,6 @@ use claude_autopilot_core::launch::{self, Invocation, Launch};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let real = match locate::real_claude() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("claude-autopilot: {e}");
-            return ExitCode::from(127);
-        }
-    };
     let lossy: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -34,8 +32,21 @@ fn main() -> ExitCode {
         switch: switch.as_deref(),
         nested: std::env::var_os(relay::NESTED_MARKER).is_some(),
     };
-    match launch::decide(&inv) {
-        Launch::Direct => {
+    let how = launch::decide(&inv);
+    // Clients never need the real claude (hooks run where it may not be on
+    // `PATH`).
+    if how == Launch::Client {
+        return ExitCode::from(client::run(&args));
+    }
+    let real = match locate::real_claude() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("claude-autopilot: {e}");
+            return ExitCode::from(127);
+        }
+    };
+    match how {
+        Launch::Direct | Launch::Client => {
             let err = Command::new(&real).args(&args).exec();
             eprintln!("claude-autopilot: cannot run {}: {err}", real.display());
             ExitCode::from(126)

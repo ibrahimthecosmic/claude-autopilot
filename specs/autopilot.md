@@ -70,7 +70,8 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   `/tmp/claude-autopilot-<uid>/`; created 0700 and refused (wrapper runs as
   plain pass-through, logged) if it exists with another owner or mode.
 - **Control socket**: `<runtime dir>/<wrapper pid>.sock`, mode 0600. A file
-  of that name left by a dead process is unlinked at start. Its path is
+  of that name left by a dead process is unlinked at start, and the
+  wrapper unlinks its own on exit. Its path is
   exported to the session as `CLAUDE_AUTOPILOT_SOCK`, so hooks, the status
   line and Claude's Bash tool inherit it.
 - **Protocol**: one JSON line request, one JSON line reply, then close.
@@ -78,7 +79,12 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   `request` (Claude); the `request` CLI can only send requests. Each
   connection is read without blocking, with a 1 s deadline; the wrapper
   replies within 2 s. A client gives up after 3 s and degrades to a no-op
-  (a hook never blocks Claude Code). Events carry `session_id`; events of
+  (a hook never blocks Claude Code). A message line is at most 64 KiB:
+  clients send only the fields the wrapper uses (a hook's `prompt` cut to
+  4 KiB, with its full length; never a tool's input or output), and the
+  wrapper closes a connection whose line is longer, logged. At most 16
+  connections are open at once; more wait in the listen backlog. These
+  bound the wrapper's memory (I6). Events carry `session_id`; events of
   another session (a nested `claude -p` inheriting the variable) are
   dropped.
 - **Log**: `$XDG_STATE_HOME/claude-autopilot/<UTC start>-<pid>.log`
@@ -98,18 +104,42 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   `claude` on `PATH` whose canonical path is not this executable. The
   session gets `CLAUDE_AUTOPILOT_CLAUDE` (the resolved path) and the nesting
   marker `CLAUDE_AUTOPILOT_ACTIVE=1`.
+- **Client subcommands**: a first argument `hook`, `statusline`, `status`
+  or `request` runs that subcommand of this binary and never a session,
+  whatever the terminal or the nesting marker (hooks run inside the
+  session). The one exception is `CLAUDE_AUTOPILOT=off`, which always means
+  plain claude. So with the alias, `claude status` is the wrapper's
+  `status`, not a session with the one-word prompt "status"; `\claude
+  status` or `CLAUDE_AUTOPILOT=off claude status` gives the session (D13).
+  `hook` and `statusline` with a terminal on stdin print their usage and
+  exit 2 instead of waiting for input.
 - **Direct exec, no wrapper** (the rule: `claude-autopilot-core` `launch`),
   when any of: stdin or stdout is not a tty; an argument is `-p`, `--print`,
   `-v`, `--version`, `-h` or `--help`; the first argument is a Claude Code
   subcommand (the list lives in `launch::SUBCOMMANDS`); the nesting marker
   is set; `CLAUDE_AUTOPILOT=off`. On this path `CLAUDE_AUTOPILOT_SOCK` is
   removed from the environment.
-- **Wrapped**: the wrapper adds one `--settings <file>` (in the runtime
-  directory) holding its hooks, its status line, `autoContinueAtUsageLimit:
-  false` (the wrapper, not Claude Code, handles limits; see "Limits") and
-  the runtime directory in the sandbox's allowed Unix sockets. If the user
-  passed `--settings` (a path or inline JSON), the wrapper merges its keys
-  into a copy (theirs win, except the keys above).
+- **Wrapped**: the wrapper puts one `--settings <file>` before the user's
+  arguments; the file is `<runtime directory>/<pid>.settings.json`, mode
+  0600, removed on exit (rule: `claude-autopilot-core` `settings`). It
+  holds the wrapper's hooks (one group per event, no matcher, so every
+  occurrence; `timeout` 10 s, a backstop behind the client's 3 s), its
+  status line, `autoContinueAtUsageLimit: false` (the wrapper, not Claude
+  Code, handles limits; see "Limits"; the docs scope this key to user and
+  managed settings, so whether `--settings` sets it is the M2 probe) and
+  the runtime directory in the sandbox's allowed Unix sockets
+  (`sandbox.network.allowUnixSockets`; documented for macOS, and on Linux
+  a sandboxed Bash reaches the socket with it, D15). If the user passed `--settings`
+  (a path, relative to the cwd, or inline JSON starting with `{`; options
+  end at `--`), the wrapper builds the file from a copy of theirs and
+  drops their argument: their keys are kept, except that the wrapper's
+  hook group is appended to each event's groups, `statusLine` is the
+  wrapper's, `autoContinueAtUsageLimit` is `false`, and the runtime
+  directory is appended to the socket list (a value of the wrong type
+  under those keys is replaced). A user `--settings` that cannot be used
+  (no value, given twice, unreadable, not a JSON object) leaves the
+  arguments as given and installs nothing, logged: Claude Code reports a
+  bad value itself, and the session runs as plain claude (I1, I5).
 - **Terminal**: the user's terminal goes to raw mode for the session and
   is restored on every exit path (normal exit, signal, panic). The pty
   takes the terminal's size at start and on every `SIGWINCH`.
@@ -121,8 +151,11 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
 
 ### Hooks and status line (installed through `--settings`)
 
-All are subcommands of the same binary: `claude-autopilot hook <event>`
-and `claude-autopilot statusline`. Each reads Claude Code's JSON on stdin,
+All are client subcommands of the same binary: `claude-autopilot hook
+<event>` and `claude-autopilot statusline`. In the `--settings` file each
+command names the wrapper's canonical executable path, shell-quoted (hooks
+run in a shell without the user's alias, and possibly another `PATH`).
+Each reads Claude Code's JSON on stdin,
 sends one event on the control socket and prints what the event needs.
 Without `CLAUDE_AUTOPILOT_SOCK`, or when the socket fails, each prints
 nothing and exits 0 (the status line still runs the user's command).
@@ -131,7 +164,7 @@ and never change the turn state or receive a notice.
 
 | Event | Tells the wrapper | Prints |
 | ----- | ----------------- | ------ |
-| `SessionStart` startup, resume, clear, compact | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
+| `SessionStart` startup, resume, clear, compact, fork | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
 | `UserPromptSubmit` | turn started | pending notices, as `additionalContext` |
 | `PreToolUse`, `PostToolUse` | turn running | `PostToolUse`: pending notices, as `additionalContext` |
 | `Stop` | turn may have ended; `stop_hook_active`, `background_tasks`, `session_crons` | when a notice is pending and `stop_hook_active` is false: `{"decision":"block","reason":<notice>}` |
@@ -140,16 +173,39 @@ and never change the turn state or receive a notice.
 | `PreCompact` | compaction starting: `trigger`, `custom_instructions` | the instructions to use (see "Compaction") or nothing |
 | `PostCompact` | compaction finished | nothing |
 
+Built in stages: from M2 every hook sends its event and prints nothing;
+the agent guide, notices and `Stop` blocking arrive with requests in M3
+(until then `request` prints that it is not available and exits 2).
+
 **Agent guide**: a short paragraph: this session runs under
 claude-autopilot; to compact run `claude-autopilot request compact …`
 after writing the handoff; to wait on a long process use `--then wait`;
 poweroff is allowed or not; `claude-autopilot status` shows the state.
 
-**Status line**: `claude-autopilot statusline` sends the JSON it receives
-(the **snapshot**) to the wrapper, then runs the user's own status line
-command with the same stdin and prints its output unchanged. The user's
-`statusLine` (command, `padding`, `refreshInterval`) is resolved at start
-from the settings Claude Code would use (local project, project, user);
+**Status line**: `claude-autopilot statusline` reads its stdin to the end
+(the JSON is the **snapshot**), hands it to a helper copy of itself
+(`claude-autopilot statusline --send`, output discarded, so it never holds
+Claude Code's pipe open) that sends it within the client's 3 s, then
+replaces itself (`exec`) with the user's own status line command, whose
+stdin holds the same bytes. So the wrapper never delays the status line,
+and the command's stdout, stderr, exit status and signals are exactly its
+own; nothing outlives it but the helper, for at most 3 s. A snapshot over
+64 KiB is not sent (the command still runs). A shell that cannot start
+prints nothing and exits 0. The command runs through the shell Claude Code
+uses for a `statusLine` command (`sh -c`, D15), with the inherited cwd and
+environment. Without a user command
+the status line sends the snapshot itself and prints nothing.
+The user's
+`statusLine` (command and its other keys: `padding`, `refreshInterval`,
+`hideVimModeIndicator`) is resolved at start from the settings Claude Code
+would use, highest first: the user's own `--settings`, local project,
+project, user (`settings.local.json` and `settings.json` under the launch
+cwd's `.claude/`, then `settings.json` under `CLAUDE_CONFIG_DIR`, else
+`~/.claude/`). The first source that sets `statusLine` decides; one that
+is not `type: command` with a command runs nothing; a file that is
+unreadable or not a JSON object is skipped; each logged.
+A managed `statusLine` outranks the wrapper's: then no snapshot ever
+arrives, which the wrapper logs once after the first turn;
 its command goes to the session in `CLAUDE_AUTOPILOT_STATUSLINE`, the other
 keys into the wrapper's `statusLine`. None → nothing printed.
 
@@ -168,11 +224,14 @@ The planner's view of the session, from events only:
 - **Starting**: until the first `SessionStart`. Nothing is typed (a new
   folder's trust dialog comes first, its default is "No, exit": D11).
 - **Busy**: on `UserPromptSubmit`, `PreToolUse`/`PostToolUse` without
-  `agent_id`, or a snapshot whose `prompt_id` differs from the last.
+  `agent_id`, or a snapshot whose `prompt_id` is known and differs from
+  the last known one (a first `prompt_id` does not count: a resumed
+  session can show its old one).
 - **Settling**: on `Stop` the wrapper did not block, on `StopFailure`, on
   `Notification(idle_prompt)`, or on an Esc / Ctrl-C keystroke from the
-  user while Busy. Any Busy event returns to Busy. After 3 s with no event:
-  **Idle**. A `Stop` the wrapper blocked keeps Busy.
+  user while Busy. Any Busy event returns to Busy. After 3 s with no hook
+  event: **Idle** (snapshots do not count: a `refreshInterval` would
+  otherwise keep it Settling). A `Stop` the wrapper blocked keeps Busy.
 - **Compacting**: from the moment the wrapper types `/compact` (or a
   `PreCompact` arrives) until `PostCompact` or `SessionStart(compact)`,
   whichever comes first (the other is ignored); at most 10 min, then a
@@ -243,8 +302,18 @@ hook events).
   or `claude-autopilot --allow-poweroff`), and unless logind's
   `CanPowerOff` is `yes`.
 - `request cancel`: drop the pending request, any wait and any poweroff.
-- `status`: the planner's state, the last snapshot's figures, the pending
-  request, waits, and the log path (for people and Claude).
+- `status [--json]`: the planner's state, the session id, the last
+  snapshot's figures (context tokens and window, each window's percentage
+  and reset, the Claude Code version), the pending request, waits, and the
+  log path (for people and Claude). It reads, never changes anything.
+  Under a session (`CLAUDE_AUTOPILOT_SOCK` set) it asks that wrapper;
+  unreachable → exit 3. Elsewhere it asks every socket in the runtime
+  directory and prints one block per wrapper (pid, cwd, then the above),
+  skipping sockets that refuse the connection (a crashed wrapper's file);
+  one that accepts but does not reply within 3 s prints "pid N: no reply";
+  none answering, or the runtime directory missing or refused → exit 2
+  with the reason. `--json` prints each reply as one JSON line, and the
+  lines about wrappers that did not answer on stderr.
 
 ### Notices (wrapper → Claude)
 
@@ -411,10 +480,13 @@ lines, shell-style comments). Environment wins.
 ## Edge cases and failure modes
 
 - Sandboxed Bash cannot reach the socket → `request` exits 3 with the
-  reason; the allowlist entry in the wrapper's settings is meant to
-  prevent it (M2 probe).
-- `/clear` (`SessionStart` source `clear`) → pending request, waits and
-  notices dropped (logged); the new session id is adopted.
+  reason; the allowlist entry in the wrapper's settings prevents it (D15).
+- The session id is adopted from the first `SessionStart`, and again from
+  any `SessionStart` with source `clear`, `resume` or `fork` (a new
+  conversation in the same process): pending request, waits and notices
+  are dropped (logged). A later `SessionStart(startup)` with another id,
+  and every other event or snapshot of another id, is dropped (logged once
+  per id). Hook events before the first `SessionStart` are dropped.
 - Session exits while anything is pending → nothing is typed; poweroff
   dropped; logged.
 - No snapshot yet → no quota decisions; a limit failure still triggers the
@@ -456,6 +528,36 @@ Tests are named when the milestone that builds them opens.
   `ctrl_z_leaves_the_session_running`; the launch rule:
   `crates/claude-autopilot-core/src/launch.rs` tests and
   `crates/claude-autopilot-core/tests/it/launch.rs`.
+- Channels (M2): `crates/claude-autopilot/tests/it/channel.rs`:
+  `runtime_dir_with_another_mode_runs_plain_pass_through`,
+  `socket_path_is_exported_with_mode_0600`,
+  `socket_is_removed_on_exit`, `silent_client_is_dropped_after_the_deadline`,
+  `log_starts_with_the_header_lines`,
+  `hook_without_a_socket_prints_nothing_and_exits_0`,
+  `hook_with_a_dead_socket_gives_up_within_3s`,
+  `client_subcommands_run_inside_a_session`,
+  `status_outside_a_session_asks_every_wrapper`; a stale socket file:
+  `crates/claude-autopilot/src/control.rs` `a_stale_socket_file_is_replaced`
+  (the name is the wrapper's pid, which a test cannot know in advance).
+- Status line (M2): `crates/claude-autopilot/tests/it/statusline.rs`:
+  `user_status_line_output_passes_through_unchanged`,
+  `no_user_status_line_prints_nothing`,
+  `status_line_is_not_delayed_by_a_slow_wrapper`; settings merge and the
+  user's `statusLine` resolution: `crates/claude-autopilot-core/tests/it/settings.rs`
+  `wrapper_keys_win_and_user_keys_are_kept`,
+  `user_status_line_resolved_local_then_project_then_user`; the settings
+  file in a session: `crates/claude-autopilot/tests/it/settings.rs`
+  `user_settings_are_merged_and_the_status_line_passed_on`,
+  `status_line_comes_from_the_project_without_a_flag`,
+  `unreadable_user_settings_leave_the_arguments_unchanged`.
+- Turn state (M2): `crates/claude-autopilot-core/tests/it/planner.rs`:
+  `starting_until_session_start`, `busy_on_prompt_tools_and_new_prompt_id`,
+  `settles_then_idle_after_3s_without_events`,
+  `esc_or_ctrl_c_while_busy_settles`, `other_session_events_are_dropped`,
+  `clear_adopts_the_new_session_id`, `subagent_events_change_no_state`,
+  `ill_typed_snapshot_fields_are_unknown`; end to end with a fake claude:
+  `crates/claude-autopilot/tests/it/session.rs`
+  `hooks_drive_the_turn_state_to_idle`, `status_shows_the_last_snapshot`.
 - Typing rules: never while Busy, Settling or Starting, within
   `IDLE_GUARD`, with Vim mode on; a dirty line is cleared first; no blind
   retry.

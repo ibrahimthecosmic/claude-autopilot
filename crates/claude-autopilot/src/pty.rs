@@ -29,6 +29,7 @@ impl Pty {
         args: &[OsString],
         size: Option<Winsize>,
         env: &[(&str, &str)],
+        env_remove: &[&str],
     ) -> io::Result<(Self, Child)> {
         let master =
             rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
@@ -44,6 +45,9 @@ impl Pty {
             rustix::termios::tcsetwinsize(&slave, ws)?;
         }
         let mut cmd = Command::new(program);
+        for key in env_remove {
+            cmd.env_remove(key);
+        }
         cmd.args(args)
             .envs(env.iter().copied())
             .stdin(Stdio::from(slave.try_clone()?))

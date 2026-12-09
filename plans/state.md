@@ -6,9 +6,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- M1 (pass-through wrapper and probes) done and merged into main: `claude-autopilot` passes Claude Code through under a pty (live-checked); probe results in D11.
-- Next milestone: M2 (control socket, hooks, status line pass-through, planner skeleton, log), see `plans/roadmap.md`. Not opened yet.
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D11. Backlog: B1 (Ctrl-Z).
+- M2 done 2026-12-09 (control socket, hooks, status line, planner skeleton, log; live-checked, D15). M1 done; v0.1.0 released (M1 only).
+- Next milestone: M3 (see `plans/roadmap.md`); not opened.
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D15. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4).
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight
@@ -17,8 +17,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. Open M2 (`milestone` skill): branch `m2-<slug>`, task file, task list checked against the spec.
+1. Push main (M2 merged locally), with the user's go-ahead.
+2. Open M3 (`milestone` skill).
 
 ## Waiting on the user
 
-- None.
+- Go-ahead to push main.

@@ -167,7 +167,8 @@ Codex (`codex` skill). Each agent's commits end with its own
 - No `unsafe` (workspace lint, deny), except the pty spawn's `pre_exec`
   (D7); a new exception is a decision for the user. No `unwrap` outside tests: `expect` with
   the invariant that makes it safe, or return the error.
-- Errors: a `thiserror` enum per library crate; `anyhow` only in binaries.
+- Errors: an error enum per library crate, `Display` and `Error` written
+  by hand (no `thiserror`: D14); `anyhow` only in binaries.
 - Tests: unit tests next to the code (`#[cfg(test)] mod tests`). Each crate
   has one integration-test binary, `crates/<crate>/tests/it/main.rs`, with
   one module per area. A behaviour in a spec's Acceptance section names its test.

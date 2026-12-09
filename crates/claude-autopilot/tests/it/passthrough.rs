@@ -10,11 +10,15 @@ use crate::harness::{fake_claude, set_size, start};
 fn session_gets_args_a_controlling_terminal_and_the_size() {
     let fake = fake_claude("args");
     let mut w = start(&fake, &["--model", "opus", "fix the bug"], 33, 101);
-    w.expect("READY");
-    assert!(
-        w.output.contains("ARGS:--model opus fix the bug"),
-        "{}",
-        w.output
+    // The wrapper adds its settings file first; the user's arguments follow
+    // unchanged.
+    let settings = w.dir.join(format!(
+        "run/claude-autopilot/{}.settings.json",
+        w.child.id()
+    ));
+    assert_eq!(
+        w.printed("ARGS"),
+        format!("--settings {} --model opus fix the bug", settings.display())
     );
     assert!(w.output.contains("TTY:yes"), "{}", w.output);
     assert!(w.output.contains("CTTY:yes"), "{}", w.output);

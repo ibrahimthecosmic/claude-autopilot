@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D12**. Newest first. Grep, never read whole:
+**Max: D15**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,60 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D15 · 2026-12-09 · Live probe: sandboxed Bash reaches the socket; status line runs under sh
+
+**Decision.** Keep the design as specified: the runtime directory in
+`sandbox.network.allowUnixSockets` lets a sandboxed Bash reach the control
+socket on Linux, and the user's status line command runs through `sh -c`.
+**Why.** Live probe in a wrapped Claude Code 2.1.340 session with the
+sandbox enabled through the user's own `--settings` (merged by the
+wrapper): Claude ran `claude-autopilot status` with the Bash tool, sandbox
+on, and got the status block (exit 0). A probe `statusLine` command run by
+plain Claude Code found itself in `/bin/sh` (dash), child of `claude`, so
+the wrapper's `sh -c` is the same shell. The same session showed the turn
+state from hooks (SessionStart → Settling → Idle, UserPromptSubmit → Busy,
+Stop → Settling → Idle 3 s later), the user's status line unchanged, and
+an idle wrapper at 2.6 MB RSS with no CPU time over 60 s (I6). Seen on the
+way: the first snapshot of a session has no `rate_limits` and no
+`prompt_id` (both arrive later) and `current_usage` is null before the
+first request, so those read as unknown, as the spec allows.
+**Rejected.** Nothing changed. **Source.** M2 T7/T8, user's live run
+2026-12-09.
+
+## D14 · 2026-12-09 · Library errors written by hand, no thiserror
+
+**Decision.** Each library crate's error enum implements `Display` and
+`std::error::Error` by hand (`HookError`, `ProtocolError` in the core);
+AGENTS.md says so. **Why.** `thiserror` pulls in proc-macro2, quote and
+syn, the same build weight the user declined for serde (derive); the
+enums are small and the impls a few lines each. **Rejected.** `thiserror`:
+heavier build for little code saved. **Source.** User, 2026-12-09: "Do
+what's best", asked whether to keep hand-written impls or add thiserror.
+
+## D13 · 2026-12-09 · Client subcommands win; status finds wrappers; status line not delayed
+
+**Decision.** A first argument `hook`, `statusline`, `status` or `request`
+runs that client subcommand even inside a session; only
+`CLAUDE_AUTOPILOT=off` overrides it. So with the alias, `claude status` is
+the wrapper's status, not a session with that one-word prompt (`\claude
+status` gives the session). `status` outside a session asks every socket in
+the runtime directory. The status line starts the user's command before
+sending the snapshot, so the wrapper can never delay it. Hook commands use
+the wrapper's absolute path. Messages are at most 64 KiB (clients send
+only the fields used, never tool input or output) and at most 16
+connections are open at once. **Why.** Hooks must reach this binary under
+the alias's name without starting a session; a one-word prompt equal to a
+subcommand name is rare and has two escapes. A user asking for status from
+another terminal has no `CLAUDE_AUTOPILOT_SOCK`. The status line is
+visible on every refresh, so any latency the wrapper added would break I1.
+**Rejected.** Hidden names (`__hook`): the spec and README already promise
+`claude-autopilot status`, and hooks need no secrecy. A pid file per
+wrapper for discovery: the socket names carry the pid already. Forwarding
+raw hook JSON: a `PostToolUse` payload holds the whole tool output, which
+would break the 5 MB RSS bound (I6).
+**Source.** M2 opening (T1), spec silent on all four; agent guide moved to
+M3 by the user, 2026-12-09.
 
 ## D12 · 2026-12-09 · Public repository; installer and release pulled forward from M5
 

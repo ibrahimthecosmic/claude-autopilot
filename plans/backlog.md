@@ -1,6 +1,6 @@
 # Backlog
 
-**Max item: B1**: the highest number ever assigned. A new item takes the
+**Max item: B2**: the highest number ever assigned. A new item takes the
 next number and updates this line in the same edit. Numbers are never reused.
 
 Open questions, gaps, friction, bugs and ideas that are not milestone tasks.
@@ -25,5 +25,18 @@ On claude stopping, the helper stops itself with SIGSTOP; the wrapper sees
 it stopped, restores the terminal and stops itself; on SIGCONT the chain
 reverses. Cost: one extra small process per session. Test:
 `passthrough::ctrl_z_leaves_the_session_running` becomes a suspend/resume test.
+
+### B2 · Does `autoContinueAtUsageLimit: false` take effect from `--settings`?
+
+The wrapper sets it in its `--settings` file so that Claude Code does not
+continue by itself at a usage limit (the wrapper handles limits). Claude
+Code's settings reference scopes the key to user and managed settings, and
+`/config` does not show it, so the M2 live probe could not see whether the
+flag applies (D15). It matters once the wrapper acts on limits.
+**Candidate resolution:** in M4, run a wrapped session up to a real usage
+limit and watch whether Claude Code continues by itself after the reset.
+If it does, the wrapper must treat Claude Code's own continue as a turn
+(no double continue, I3), or the user sets the key in their user settings
+(a decision for the user: the wrapper never edits them).
 
 ## Parked

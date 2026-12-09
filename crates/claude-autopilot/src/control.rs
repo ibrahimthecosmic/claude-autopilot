@@ -1,0 +1,431 @@
+//! The control channel inside the wrapper's loop: the control socket and its connections, the planner, its timers and the log.
+//!
+//! Everything here is non-blocking and driven by the relay's `poll`: the
+//! listener, a timerfd on `CLOCK_BOOTTIME` and each open connection are
+//! polled with the terminal and the pty.
+//! Spec: specs/autopilot.md "Processes and channels", "Clocks".
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use claude_autopilot_core::keys;
+use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer};
+use claude_autopilot_core::protocol::{Event, MAX_LINE, Message, Reply, Request};
+use rustix::time::{
+    ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
+};
+
+use crate::log::Log;
+use crate::runtime;
+use crate::settings;
+
+/// Environment variable naming the control socket in the session.
+pub const SOCK_VAR: &str = "CLAUDE_AUTOPILOT_SOCK";
+/// Connections open at once; more wait in the listen backlog (I6).
+const MAX_CONNS: usize = 16;
+/// How long a client has to send its message line.
+const READ_DEADLINE: Duration = Duration::from_secs(1);
+
+/// The current `CLOCK_BOOTTIME` reading: the planner's `now`.
+fn boot_now() -> Duration {
+    let t = rustix::time::clock_gettime(ClockId::Boottime);
+    Duration::new(
+        u64::try_from(t.tv_sec).unwrap_or(0),
+        u32::try_from(t.tv_nsec).unwrap_or(0),
+    )
+}
+
+struct Conn {
+    stream: UnixStream,
+    buf: Vec<u8>,
+    deadline: Duration,
+}
+
+/// What reading a connection gave.
+enum ReadOutcome {
+    /// Nothing complete yet.
+    Pending,
+    /// One message line.
+    Line(Vec<u8>),
+    /// Closed before sending anything.
+    Closed,
+    /// Longer than [`MAX_LINE`].
+    TooLong,
+}
+
+/// The wrapper's control channel.
+pub struct Control {
+    listener: UnixListener,
+    sock: PathBuf,
+    conns: Vec<Conn>,
+    planner: Planner,
+    log: Log,
+    timer: OwnedFd,
+    deadlines: BTreeMap<Timer, Duration>,
+    cwd: String,
+    settings_file: Option<PathBuf>,
+}
+
+impl Control {
+    /// Opens the log, the runtime directory and the control socket. `None`
+    /// means plain pass-through: the reason is logged, or printed on stderr
+    /// when there is no log to write it to (no log, no action: I3).
+    pub fn start(real: &Path, arg_count: usize) -> Option<Self> {
+        let mut log = match Log::open() {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("claude-autopilot: no log ({e}); running as plain claude");
+                return None;
+            }
+        };
+        let pid = std::process::id();
+        let cwd = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        log.line(&format!(
+            "claude-autopilot {} pid {pid}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        log.line(&format!(
+            "real claude {} with {arg_count} arguments",
+            real.display()
+        ));
+        log.line(&format!("cwd {cwd}"));
+        log.line("settings: built-in defaults");
+        log.line("poweroff: not allowed");
+        let dir = runtime::dir();
+        if let Err(reason) = runtime::ensure(&dir) {
+            log.line(&format!(
+                "runtime directory refused: {reason}; plain pass-through"
+            ));
+            return None;
+        }
+        let sock = dir.join(format!("{pid}.sock"));
+        match bind(&sock) {
+            Ok(listener) => {
+                let timer = match rustix::time::timerfd_create(
+                    TimerfdClockId::Boottime,
+                    TimerfdFlags::NONBLOCK | TimerfdFlags::CLOEXEC,
+                ) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log.line(&format!("no timer ({e}); plain pass-through"));
+                        let _ = std::fs::remove_file(&sock);
+                        return None;
+                    }
+                };
+                log.line(&format!("control socket {}", sock.display()));
+                if !log.ok() {
+                    eprintln!("claude-autopilot: log not writable; running as plain claude");
+                    let _ = std::fs::remove_file(&sock);
+                    return None;
+                }
+                Some(Control {
+                    listener,
+                    sock,
+                    conns: Vec::new(),
+                    planner: Planner::new(),
+                    log,
+                    timer,
+                    deadlines: BTreeMap::new(),
+                    cwd,
+                    settings_file: None,
+                })
+            }
+            Err(e) => {
+                log.line(&format!(
+                    "cannot listen on {}: {e}; plain pass-through",
+                    sock.display()
+                ));
+                None
+            }
+        }
+    }
+
+    /// The control socket's path, for the session's environment.
+    pub fn sock(&self) -> &Path {
+        &self.sock
+    }
+
+    /// Writes the session's settings file beside the socket; the file is
+    /// removed with the socket. `None`: run with the user's arguments.
+    pub fn install_settings(&mut self, args: &[OsString]) -> Option<settings::Prepared> {
+        let dir = self.sock.parent()?.to_path_buf();
+        let p = settings::prepare(args, &dir, &mut self.log)?;
+        self.settings_file = Some(p.file.clone());
+        Some(p)
+    }
+
+    fn accepting(&self) -> bool {
+        self.conns.len() < MAX_CONNS
+    }
+
+    /// The descriptors to poll for input, in the order [`Self::on_ready`]
+    /// expects them: the timer, the listener (while there is room), then
+    /// each connection.
+    pub fn poll_fds(&self) -> Vec<BorrowedFd<'_>> {
+        let mut v = vec![self.timer.as_fd()];
+        if self.accepting() {
+            v.push(self.listener.as_fd());
+        }
+        v.extend(self.conns.iter().map(|c| c.stream.as_fd()));
+        v
+    }
+
+    /// How long `poll` may wait before a connection's deadline passes.
+    pub fn timeout(&self) -> Option<Duration> {
+        let now = boot_now();
+        self.conns
+            .iter()
+            .map(|c| c.deadline.saturating_sub(now))
+            .min()
+    }
+
+    /// Handles what `poll` reported for [`Self::poll_fds`], then drops
+    /// connections past their deadline.
+    pub fn on_ready(&mut self, ready: &[bool]) {
+        let accepting = self.accepting();
+        let mut it = ready.iter().copied();
+        let timer_ready = it.next().unwrap_or(false);
+        let listener_ready = accepting && it.next().unwrap_or(false);
+        let conn_ready: Vec<bool> = it.collect();
+
+        if timer_ready {
+            self.on_timer();
+        }
+        // Connections first, so a full table frees room before accepting.
+        // From the last down: swap_remove moves an already handled one.
+        for idx in (0..self.conns.len()).rev() {
+            if conn_ready.get(idx).copied().unwrap_or(false) && self.serve(idx) {
+                self.conns.swap_remove(idx);
+            }
+        }
+        if listener_ready {
+            self.accept();
+        }
+        let now = boot_now();
+        let before = self.conns.len();
+        self.conns.retain(|c| c.deadline > now);
+        let dropped = before - self.conns.len();
+        if dropped > 0 {
+            self.log.line(&format!(
+                "{dropped} client(s) sent no message within {} s: dropped",
+                READ_DEADLINE.as_secs()
+            ));
+        }
+    }
+
+    /// The user typed `bytes`: tells the planner when they hold keys.
+    pub fn on_input(&mut self, bytes: &[u8]) {
+        let k = keys::classify(bytes);
+        if k.interrupt {
+            self.apply(Input::Key(Key::Interrupt));
+        } else if k.other {
+            self.apply(Input::Key(Key::Other));
+        }
+    }
+
+    /// The session exited with `code`.
+    pub fn on_exit(&mut self, code: u8) {
+        self.log.line(&format!("session exited with status {code}"));
+    }
+
+    fn accept(&mut self) {
+        while self.accepting() {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
+                    }
+                    self.conns.push(Conn {
+                        stream,
+                        buf: Vec::new(),
+                        deadline: boot_now() + READ_DEADLINE,
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Reads connection `i`; true when it is finished (and should be dropped).
+    fn serve(&mut self, i: usize) -> bool {
+        match read_conn(&mut self.conns[i]) {
+            ReadOutcome::Pending => false,
+            ReadOutcome::Closed => true,
+            ReadOutcome::TooLong => {
+                self.log
+                    .line(&format!("message longer than {MAX_LINE} bytes: dropped"));
+                true
+            }
+            ReadOutcome::Line(line) => {
+                let reply = self.handle(&line);
+                // A reply is far smaller than a socket buffer, so one
+                // non-blocking write sends it; a client that is gone or
+                // does not read loses it.
+                let _ = (&self.conns[i].stream).write_all(reply.to_line().as_bytes());
+                true
+            }
+        }
+    }
+
+    fn handle(&mut self, line: &[u8]) -> Reply {
+        match Message::parse(line) {
+            Err(e) => {
+                self.log.line(&format!("message refused: {e}"));
+                Reply::Error(e.to_string())
+            }
+            Ok(Message::Event(Event::Hook(h))) => {
+                self.apply(Input::Hook(h));
+                Reply::Ok
+            }
+            Ok(Message::Event(Event::Snapshot(s))) => {
+                self.apply(Input::Snapshot(s));
+                Reply::Ok
+            }
+            Ok(Message::Request(Request::Status)) => Reply::Status(self.status()),
+        }
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let mut v = self.planner.status_json();
+        v["pid"] = std::process::id().into();
+        v["version"] = env!("CARGO_PKG_VERSION").into();
+        v["cwd"] = self.cwd.clone().into();
+        v["log"] = self.log.path().display().to_string().into();
+        v["socket"] = self.sock.display().to_string().into();
+        v
+    }
+
+    fn apply(&mut self, input: Input) {
+        let actions = self.planner.on_event(input, boot_now());
+        let mut rearm = false;
+        for a in actions {
+            match a {
+                Action::Log(text) => self.log.line(&text),
+                Action::SetTimer(kind, at) => {
+                    self.deadlines.insert(kind, at);
+                    rearm = true;
+                }
+            }
+        }
+        if rearm {
+            self.arm();
+        }
+    }
+
+    fn on_timer(&mut self) {
+        let mut sink = [0u8; 8];
+        let _ = rustix::io::read(&self.timer, &mut sink);
+        let now = boot_now();
+        let due: Vec<Timer> = self
+            .deadlines
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(k, _)| *k)
+            .collect();
+        for kind in due {
+            self.deadlines.remove(&kind);
+            self.apply(Input::Timer(kind));
+        }
+        self.arm();
+    }
+
+    /// Arms the timerfd for the earliest deadline, or disarms it.
+    fn arm(&mut self) {
+        let at = self.deadlines.values().min().copied();
+        let value = at.map_or(
+            Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            |d| Timespec {
+                tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                // A deadline of exactly zero would disarm: never one, since
+                // boot time is past zero when the planner runs.
+                tv_nsec: i64::from(d.subsec_nanos()),
+            },
+        );
+        let spec = Itimerspec {
+            it_interval: Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: value,
+        };
+        if let Err(e) =
+            rustix::time::timerfd_settime(&self.timer, TimerfdTimerFlags::ABSTIME, &spec)
+        {
+            self.log.line(&format!("cannot arm the timer: {e}"));
+        }
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.sock);
+        if let Some(f) = &self.settings_file {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// Listens on `path`, mode 0600. A file of that name can only be a dead
+/// process's leftover (the name is this process's pid), so it is removed.
+fn bind(path: &Path) -> io::Result<UnixListener> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+fn read_conn(c: &mut Conn) -> ReadOutcome {
+    let mut chunk = [0u8; 8192];
+    loop {
+        if let Some(nl) = c.buf.iter().position(|&b| b == b'\n') {
+            c.buf.truncate(nl);
+            return ReadOutcome::Line(std::mem::take(&mut c.buf));
+        }
+        if c.buf.len() > MAX_LINE {
+            return ReadOutcome::TooLong;
+        }
+        match c.stream.read(&mut chunk) {
+            Ok(0) if c.buf.is_empty() => return ReadOutcome::Closed,
+            // A client may end its message by closing instead of a newline.
+            Ok(0) => return ReadOutcome::Line(std::mem::take(&mut c.buf)),
+            Ok(n) => c.buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return ReadOutcome::Pending,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_socket_file_is_replaced() {
+        let d = std::env::temp_dir().join(format!("ca-control-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("temp dir");
+        let path = d.join("1.sock");
+        std::fs::write(&path, b"left by a dead process").expect("stale file");
+        let l = bind(&path).expect("binds over the stale file");
+        let meta = std::fs::metadata(&path).expect("socket exists");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        drop(l);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
