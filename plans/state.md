@@ -22,4 +22,4 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Waiting on the user
 
-- Push the switch-lock test fix (a1b6b53, local on main): CI failed on the M5 merge (run 48371690959) on that flaky test; v0.2.0 itself is released and install-checked.
+- B3: messages only, `/compact` by the status line, or close it (probe in B3, eb2c532).
