@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Runs the README's install steps from a clean shell and checks the result.
+#
+#   scripts/install-check [TAG]   TAG: a release such as v0.2.0 (default: the latest)
+#
+# Takes the `curl … | sh` line from README.md as written (so it fetches
+# install.sh from GitHub's main branch, as a reader would), and runs it
+# under `env -i` with a scratch HOME and a minimal PATH: nothing of this
+# machine's shell setup helps it. Then checks that the binary landed in
+# ~/.local/bin, is a Linux executable, and that the README's alias makes
+# `claude` mean it. From v0.2.0 on it also checks that `claude-autopilot
+# status` answers as the client it is (exit 2 outside a session). Needs
+# the network. Exit 0 when every check passed.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tag="${1:-}"
+
+line=$(grep -m1 -E '^curl -fsSL https://raw\.githubusercontent\.com/.*/install\.sh \| sh$' "$root/README.md")
+[ -n "$line" ] || { echo "install-check: no install line in README.md" >&2; exit 1; }
+
+home=$(mktemp -d "${TMPDIR:-/tmp}/ca-install-XXXXXX")
+trap 'rm -rf "$home"' EXIT
+clean() { env -i HOME="$home" PATH=/usr/bin:/bin TERM=dumb "$@"; }
+
+fail=0
+check() {  # check <what> <command…>
+  local what=$1; shift
+  if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi
+}
+
+echo "install-check: $line${tag:+ (CLAUDE_AUTOPILOT_VERSION=$tag)}"
+if [ -n "$tag" ]; then
+  clean CLAUDE_AUTOPILOT_VERSION="$tag" sh -c "$line"
+else
+  clean sh -c "$line"
+fi
+check "install.sh exits 0" test $? -eq 0
+
+bin="$home/.local/bin/claude-autopilot"
+check "binary at ~/.local/bin/claude-autopilot" test -x "$bin"
+check "it is a Linux executable" sh -c "head -c 4 '$bin' | grep -q ELF"
+alias_line=$(grep -m1 -E '^alias claude=' "$root/README.md")
+{
+  echo 'export PATH="$HOME/.local/bin:$PATH"'
+  echo 'shopt -s expand_aliases'
+  echo "$alias_line"
+  echo "[ \"\$(alias claude)\" = \"alias claude='claude-autopilot'\" ] &&"
+  echo '  [ "$(type -P claude-autopilot)" = "$HOME/.local/bin/claude-autopilot" ]'
+} > "$home/alias.sh"
+check "the README's alias ($alias_line) makes claude mean it" \
+  clean bash --noprofile --norc "$home/alias.sh"
+
+if [ "$tag" != v0.1.0 ]; then
+  # Outside a session `status` finds no wrapper: exit 2, said on stderr.
+  clean XDG_RUNTIME_DIR="$home/run" "$bin" status >/dev/null 2>"$home/status.err"
+  code=$?
+  check "claude-autopilot status outside a session exits 2 (got $code: $(head -c 200 "$home/status.err"))" test "$code" -eq 2
+fi
+
+if [ "$fail" -eq 0 ]; then echo "install-check: ok"; else echo "install-check: FAILED"; fi
+exit "$fail"

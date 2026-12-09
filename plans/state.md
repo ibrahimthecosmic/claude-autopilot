@@ -13,7 +13,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M5: T1–T4 done (poweroff built, e2e with fakes); next T5 (release prep).
+- M5: T1–T5 done (poweroff built; 0.2.0, README, install-check); next T6 (live checks).
 
 ## Next
 
