@@ -281,6 +281,16 @@ impl Wrapped {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(st) = self.child.try_wait()? {
+                // What it wrote just before exiting is still in the pty:
+                // a test asserting on its last output needs it.
+                let _ = rustix::io::ioctl_fionbio(&self.master, true);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = rustix::io::read(&self.master, &mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    self.output.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
                 return Ok(st.code().unwrap_or(-1));
             }
             assert!(

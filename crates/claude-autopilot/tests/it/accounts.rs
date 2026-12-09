@@ -151,21 +151,6 @@ fn screen(name: &str, c: &Cswap) -> crate::harness::Wrapped {
     w
 }
 
-/// The exit code, and every byte the program wrote before it exited
-/// (`exit_code` stops reading at the exit).
-fn finish(w: &mut crate::harness::Wrapped) -> i32 {
-    let code = w.exit_code().expect("exits");
-    let _ = rustix::io::ioctl_fionbio(&w.master, true);
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = rustix::io::read(&w.master, &mut buf) {
-        if n == 0 {
-            break;
-        }
-        w.output.push_str(&String::from_utf8_lossy(&buf[..n]));
-    }
-    code
-}
-
 fn cooked(w: &crate::harness::Wrapped) -> bool {
     let t = rustix::termios::tcgetattr(&w.master).expect("termios");
     t.local_modes
@@ -192,7 +177,7 @@ fn screen_edits_and_saves() {
     w.send(b"s");
     w.expect("saved; running sessions apply it");
     w.send(b"q");
-    assert_eq!(finish(&mut w), 0, "{}", w.output);
+    assert_eq!(w.exit_code().expect("exits"), 0, "{}", w.output);
     assert!(w.output.contains("\x1b[?1049l"));
     let file = w.dir.join("xdg-config/claude-autopilot/accounts");
     let text = std::fs::read_to_string(&file).expect("saved");
@@ -231,7 +216,7 @@ fn screen_restores_the_terminal() {
     let mut w = screen("screen-restore", &c);
     assert!(w.output.contains("\x1b[?1049h"), "alternate screen entered");
     w.send(b"p\x03");
-    assert_eq!(finish(&mut w), 0);
+    assert_eq!(w.exit_code().expect("exits"), 0);
     assert!(w.output.contains("\x1b[?1049l"), "{:?}", w.output);
     assert!(w.output.contains("\x1b[?25h"));
     assert!(cooked(&w));
@@ -239,7 +224,7 @@ fn screen_restores_the_terminal() {
     // SIGTERM: restored too, exit 128 + 15.
     let mut w = screen("screen-restore-term", &c);
     w.signal(rustix::process::Signal::TERM);
-    assert_eq!(finish(&mut w), 143);
+    assert_eq!(w.exit_code().expect("exits"), 143);
     assert!(w.output.contains("\x1b[?1049l"), "{:?}", w.output);
     assert!(cooked(&w));
 }
