@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T6: cswap children, the switch lock, e2e with a fake cswap (binary).
+1. M4 T7: live check (ask the user first: real switch, account at its limit).
 
 ## Waiting on the user
 

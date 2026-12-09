@@ -1,8 +1,9 @@
 //! The control channel inside the wrapper's loop: the control socket and its connections, the planner, its timers and the log.
 //!
 //! Everything here is non-blocking and driven by the relay's `poll`: the
-//! listener, a timerfd on `CLOCK_BOOTTIME` and each open connection are
-//! polled with the terminal and the pty.
+//! listener, a timerfd on `CLOCK_BOOTTIME`, the wait's watches, a running
+//! cswap command and each open connection are polled with the terminal
+//! and the pty.
 //! Spec: specs/autopilot.md "Processes and channels", "Clocks".
 
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
 };
 
+use crate::cswap::{Running, SwitchLock, time_limit};
 use crate::log::Log;
 use crate::runtime;
 use crate::settings;
@@ -85,6 +87,11 @@ pub struct Control {
     request_pidfd: Option<OwnedFd>,
     /// The armed wait's watches.
     watches: Watches,
+    /// The cswap binary.
+    cswap: String,
+    /// The cswap command running, at most one (the planner waits for each).
+    running: Option<Running>,
+    lock: SwitchLock,
     cwd: String,
     settings_file: Option<PathBuf>,
 }
@@ -115,6 +122,7 @@ impl Control {
         ));
         log.line(&format!("cwd {cwd}"));
         let config = load_config(Path::new(&cwd), &mut log);
+        let cswap = config.cswap.clone();
         log.line("poweroff: not allowed");
         let dir = runtime::dir();
         if let Err(reason) = runtime::ensure(&dir) {
@@ -143,7 +151,7 @@ impl Control {
                     let _ = std::fs::remove_file(&sock);
                     return None;
                 }
-                Some(Control {
+                let mut c = Control {
                     listener,
                     sock,
                     conns: Vec::new(),
@@ -154,9 +162,15 @@ impl Control {
                     typed: Vec::new(),
                     request_pidfd: None,
                     watches: Watches::default(),
+                    cswap,
+                    running: None,
+                    lock: SwitchLock::new(&dir),
                     cwd,
                     settings_file: None,
-                })
+                };
+                let actions = c.planner.start();
+                c.perform(actions);
+                Some(c)
             }
             Err(e) => {
                 log.line(&format!(
@@ -195,16 +209,22 @@ impl Control {
             v.push(self.listener.as_fd());
         }
         v.extend(self.watches.poll_fds());
+        if let Some(r) = &self.running {
+            v.extend(r.poll_fds());
+        }
         v.extend(self.conns.iter().map(|c| c.stream.as_fd()));
         v
     }
 
-    /// How long `poll` may wait before a connection's deadline passes.
+    /// How long `poll` may wait before a connection's or the cswap
+    /// command's deadline passes.
     pub fn timeout(&self) -> Option<Duration> {
         let now = boot_now();
         self.conns
             .iter()
-            .map(|c| c.deadline.saturating_sub(now))
+            .map(|c| c.deadline)
+            .chain(self.running.as_ref().map(Running::deadline))
+            .map(|d| d.saturating_sub(now))
             .min()
     }
 
@@ -216,6 +236,8 @@ impl Control {
         let timer_ready = it.next().unwrap_or(false);
         let listener_ready = accepting && it.next().unwrap_or(false);
         let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
+        let running_fds = self.running.as_ref().map_or(0, |r| r.poll_fds().len());
+        let running_ready = it.by_ref().take(running_fds).any(|r| r);
         let conn_ready: Vec<bool> = it.collect();
 
         if timer_ready {
@@ -223,6 +245,18 @@ impl Control {
         }
         for f in self.watches.on_ready(&watch_ready) {
             self.fired(f);
+        }
+        let now = boot_now();
+        if let Some(r) = &mut self.running
+            && (running_ready || now >= r.deadline())
+            && let Some((cmd, result)) = r.on_ready(now)
+        {
+            self.running = None;
+            match &result {
+                Ok(_) => self.log.line(&format!("cswap {} done", cmd.args()[0])),
+                Err(why) => self.log.line(&format!("cswap failed: {why}")),
+            }
+            self.apply(Input::Cswap(cmd, result));
         }
         // Connections first, so a full table frees room before accepting.
         // From the last down: swap_remove moves an already handled one.
@@ -368,6 +402,11 @@ impl Control {
     /// planner's reply, else `Ok`.
     fn apply(&mut self, input: Input) -> Reply {
         let actions = self.planner.on_event(input, boot_now());
+        self.perform(actions)
+    }
+
+    /// Performs the planner's actions in order; returns its reply, else `Ok`.
+    fn perform(&mut self, actions: Vec<Action>) -> Reply {
         let mut rearm = false;
         let mut reply = Reply::Ok;
         let mut later = Vec::new();
@@ -389,20 +428,46 @@ impl Control {
                         .line(&format!("no pidfd for pid {pid}: not watched")),
                 },
                 Action::Watch(Watch::File(f)) => match self.watches.file(&f) {
-                    Ok(true) => later.push(Fired::File(f)),
+                    Ok(true) => later.push(Input::FileAppeared(f)),
                     Ok(false) => {}
                     Err(e) => self
                         .log
                         .line(&format!("{e}; the timeout still ends the wait")),
                 },
                 Action::Unwatch => self.watches.clear(),
-                Action::Cswap(c) => self.log.line(&format!(
-                    "cswap {} not run: this build runs no cswap commands",
-                    c.args().join(" ")
-                )),
-                Action::Lock | Action::Unlock => {
+                Action::Cswap(c) => {
                     self.log
-                        .line("switch lock not taken: this build runs no cswap commands");
+                        .line(&format!("running {} {}", self.cswap, c.args().join(" ")));
+                    if self.running.is_some() {
+                        later.push(Input::Cswap(
+                            c,
+                            Err("another cswap command is running".into()),
+                        ));
+                    } else {
+                        match Running::start(&self.cswap, c, boot_now(), time_limit(c)) {
+                            Ok(r) => self.running = Some(r),
+                            Err(why) => {
+                                self.log.line(&format!("cswap failed: {why}"));
+                                later.push(Input::Cswap(c, Err(why)));
+                            }
+                        }
+                    }
+                }
+                Action::Lock => {
+                    let taken = self.lock.try_take().unwrap_or_else(|e| {
+                        self.log.line(&format!("cannot take the switch lock: {e}"));
+                        false
+                    });
+                    self.log.line(if taken {
+                        "switch lock taken"
+                    } else {
+                        "switch lock held elsewhere"
+                    });
+                    later.push(Input::Locked(taken));
+                }
+                Action::Unlock => {
+                    self.lock.release();
+                    self.log.line("switch lock released");
                 }
             }
         }
@@ -410,8 +475,8 @@ impl Control {
             self.arm();
         }
         // The planner is not re-entered while its actions run.
-        for f in later {
-            self.fired(f);
+        for input in later {
+            self.apply(input);
         }
         reply
     }
