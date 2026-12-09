@@ -278,6 +278,8 @@ impl Planner {
             auto: false,
             from: TurnState::Idle,
         });
+        self.context_step = None;
+        self.clear_notice(super::notices::Kind::Context, "compacted", out);
         if let Some(req) = self.active.take() {
             self.handoff_line.clone_from(&req.handoff);
             match req.then {

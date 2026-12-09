@@ -7,8 +7,10 @@
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
+mod notices;
 mod typing;
 
+pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
     continue_message,
@@ -150,7 +152,8 @@ pub struct Planner {
     active: Option<Compact>,
     last_compact_typed_at: Option<Duration>,
     handoff_line: Option<String>,
-    failures: Vec<String>,
+    notices: Vec<notices::Notice>,
+    context_step: Option<u64>,
     waiting: Option<Compact>,
 }
 
@@ -197,7 +200,8 @@ impl Planner {
             active: None,
             last_compact_typed_at: None,
             handoff_line: None,
-            failures: Vec::new(),
+            notices: Vec::new(),
+            context_step: None,
             waiting: None,
         }
     }
@@ -228,8 +232,12 @@ impl Planner {
 
     /// Failure notices not yet delivered.
     #[must_use]
-    pub fn failures(&self) -> &[String] {
-        &self.failures
+    pub fn failures(&self) -> Vec<&str> {
+        self.notices
+            .iter()
+            .filter(|n| n.kind == notices::Kind::Failure)
+            .map(|n| n.text.as_str())
+            .collect()
     }
 
     /// Takes one input at `now` and returns what to do, in order.
@@ -287,6 +295,7 @@ impl Planner {
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
             "request": self.pending.as_ref().map(Compact::summary),
+            "notices": self.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         })
     }
 
@@ -325,6 +334,7 @@ impl Planner {
             return reject(why, out);
         }
         out.push(Action::Log(format!("request accepted: {}", c.summary())));
+        self.clear_notice(notices::Kind::Context, "the compact request arrived", out);
         let mut msg = String::new();
         if let Some(old) = self.pending.replace(c) {
             out.push(Action::Log(format!("request replaced: {}", old.summary())));
@@ -392,8 +402,14 @@ impl Planner {
         }
         if self.state == TurnState::Compacting {
             self.while_compacting(h, now, out);
-            return;
+        } else {
+            self.turn_state(h, now, out);
         }
+        self.hook_output(h, now, out);
+    }
+
+    /// The turn state from one main-thread hook event outside a compaction.
+    fn turn_state(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
         match &h.kind {
             HookKind::PreCompact { .. } => {}
             HookKind::UserPromptSubmit { .. } | HookKind::PreToolUse | HookKind::PostToolUse => {
@@ -402,7 +418,7 @@ impl Planner {
             HookKind::Stop {
                 background_tasks,
                 session_crons,
-                ..
+                stop_hook_active,
             } => {
                 self.background_tasks = *background_tasks;
                 self.session_crons = *session_crons;
@@ -411,7 +427,11 @@ impl Planner {
                         "turn ended with work in flight: {background_tasks} background tasks, {session_crons} session crons"
                     )));
                 }
-                self.settle(now, "Stop", out);
+                if self.block_stop(*stop_hook_active, now, out) {
+                    self.busy(now, "Stop blocked with a notice", out);
+                } else {
+                    self.settle(now, "Stop", out);
+                }
             }
             HookKind::StopFailure { .. } => self.settle(now, "StopFailure", out),
             HookKind::Notification { notification_type } if notification_type == "idle_prompt" => {
@@ -465,7 +485,8 @@ impl Planner {
         self.typing = None;
         self.awaiting = None;
         self.compaction = None;
-        self.failures.clear();
+        self.notices.clear();
+        self.context_step = None;
         if gone.is_empty() {
             "nothing pending to drop".into()
         } else {
@@ -476,7 +497,10 @@ impl Planner {
     /// Logs a failure and queues its notice.
     fn fail(&mut self, what: &str, out: &mut Vec<Action>) {
         out.push(Action::Log(format!("failure: {what}")));
-        self.failures.push(what.to_owned());
+        self.notices.push(notices::Notice::new(
+            notices::Kind::Failure,
+            format!("Autopilot: {what}; the wrapper has stopped acting on it."),
+        ));
     }
 
     fn on_snapshot(&mut self, s: Snapshot, now: Duration, out: &mut Vec<Action>) {
@@ -504,6 +528,7 @@ impl Planner {
                 self.busy(now, "new prompt_id", out);
             }
         }
+        self.check_context(&s, out);
         self.snapshot = Some(s);
     }
 
