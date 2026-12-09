@@ -1,4 +1,4 @@
-//! The client subcommands: `hook`, `statusline` and `status` talk to a wrapper over its control socket; `request` is not built yet.
+//! The client subcommands: `hook`, `statusline` and `status` talk to a wrapper over its control socket (`request` lives in its own module).
 //!
 //! A client never blocks Claude Code: it gives up on the socket after
 //! [`DEADLINE`] and then does nothing, silently.
@@ -6,8 +6,10 @@
 
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::IoSlice;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::fd::OwnedFd;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use claude_autopilot_core::protocol::{self, MAX_LINE, Reply, Request};
 use claude_autopilot_core::{hook, status as report};
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::Value;
 
 use crate::control::SOCK_VAR;
@@ -31,7 +34,7 @@ pub const DEADLINE: Duration = Duration::from_secs(3);
 const SEND_FLAG: &str = "--send";
 
 /// Why an exchange with a wrapper failed.
-enum Failure {
+pub(crate) enum Failure {
     /// The connection was refused: no wrapper listens (a crashed one's file).
     Connect(io::Error),
     /// No reply within the deadline.
@@ -66,10 +69,7 @@ pub fn run(args: &[OsString]) -> u8 {
         }
         (Some("status"), None, None) => status(false),
         (Some("status"), Some("--json"), None) => status(true),
-        (Some("request"), ..) => {
-            eprintln!("claude-autopilot: request is not available in this version");
-            2
-        }
+        (Some("request"), ..) => crate::request::run(&a[1..]),
         _ => usage(),
     }
 }
@@ -78,12 +78,13 @@ fn usage() -> u8 {
     eprintln!(
         "usage: claude-autopilot hook <event>   (Claude Code's hook JSON on stdin)\n       \
          claude-autopilot statusline     (Claude Code's status line JSON on stdin)\n       \
-         claude-autopilot status [--json]"
+         claude-autopilot status [--json]\n       \
+         claude-autopilot request compact|cancel|poweroff …"
     );
     2
 }
 
-fn stdin_is_tty() -> bool {
+pub(crate) fn stdin_is_tty() -> bool {
     rustix::termios::isatty(rustix::stdio::stdin())
 }
 
@@ -97,14 +98,15 @@ fn read_stdin() -> Vec<u8> {
 }
 
 /// The session's control socket, if this runs under a wrapper.
-fn session_sock() -> Option<PathBuf> {
+pub(crate) fn session_sock() -> Option<PathBuf> {
     std::env::var_os(SOCK_VAR)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
 }
 
-/// `hook <event>`: sends the event; prints nothing (the agent guide and
-/// notices come with requests); exits 0 whatever happens.
+/// `hook <event>`: sends the event and prints what the wrapper's reply
+/// says to (the agent guide, notices, instructions); exits 0 whatever
+/// happens.
 fn hook(event: &str) -> u8 {
     if stdin_is_tty() {
         return usage();
@@ -119,8 +121,12 @@ fn hook(event: &str) -> u8 {
         return 0;
     };
     let line = protocol::hook_line(&hook::trim(&raw, event));
-    if line.len() <= MAX_LINE {
-        let _ = finish(&start(sock, line), Instant::now() + DEADLINE);
+    if line.len() <= MAX_LINE
+        && let Ok(Reply::Print(text)) = finish(&start(sock, line), Instant::now() + DEADLINE)
+    {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(text.as_bytes());
+        let _ = out.flush();
     }
     0
 }
@@ -316,23 +322,45 @@ fn sockets(dir: &Path) -> Vec<(u32, PathBuf)> {
 /// Starts one exchange with the wrapper at `sock` on its own thread: a
 /// wrapper that never answers costs the deadline, never a hang.
 fn start(sock: PathBuf, line: String) -> Receiver<Result<Reply, Failure>> {
+    start_with_fd(sock, line, None)
+}
+
+/// [`start`], passing `fd` with the message (`SCM_RIGHTS`).
+pub(crate) fn start_with_fd(
+    sock: PathBuf,
+    line: String,
+    fd: Option<OwnedFd>,
+) -> Receiver<Result<Reply, Failure>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(talk(&sock, &line));
+        let _ = tx.send(talk(&sock, &line, fd.as_ref()));
     });
     rx
 }
 
 /// The exchange's result, or [`Failure::NoReply`] once `deadline` passes.
-fn finish(rx: &Receiver<Result<Reply, Failure>>, deadline: Instant) -> Result<Reply, Failure> {
+pub(crate) fn finish(
+    rx: &Receiver<Result<Reply, Failure>>,
+    deadline: Instant,
+) -> Result<Reply, Failure> {
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .unwrap_or(Err(Failure::NoReply))
 }
 
-/// One message line out, one reply line back.
-fn talk(sock: &Path, line: &str) -> Result<Reply, Failure> {
+/// One message line out (with `fd` on its first bytes), one reply line back.
+fn talk(sock: &Path, line: &str, fd: Option<&OwnedFd>) -> Result<Reply, Failure> {
     let mut s = UnixStream::connect(sock).map_err(Failure::Connect)?;
-    s.write_all(line.as_bytes())
+    let mut bytes = line.as_bytes();
+    if let Some(fd) = fd {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut cmsg = SendAncillaryBuffer::new(&mut space);
+        let fds = [fd.as_fd()];
+        cmsg.push(SendAncillaryMessage::ScmRights(&fds));
+        let n = rustix::net::sendmsg(&s, &[IoSlice::new(bytes)], &mut cmsg, SendFlags::empty())
+            .map_err(|e| Failure::Broken(format!("send: {e}")))?;
+        bytes = &bytes[n..];
+    }
+    s.write_all(bytes)
         .map_err(|e| Failure::Broken(format!("send: {e}")))?;
     let mut reply = Vec::new();
     BufReader::new(s.take(MAX_LINE as u64 + 1))

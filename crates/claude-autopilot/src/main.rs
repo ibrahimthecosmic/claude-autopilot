@@ -8,6 +8,7 @@ mod locate;
 mod log;
 mod pty;
 mod relay;
+mod request;
 mod runtime;
 mod settings;
 mod term;

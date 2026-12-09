@@ -104,7 +104,9 @@ fn log_starts_with_the_header_lines() {
         format!("claude-autopilot {} pid {pid}", env!("CARGO_PKG_VERSION")),
         format!("real claude {} with 2 arguments", fake.display()),
         "cwd ".to_owned(),
-        "settings: built-in defaults".to_owned(),
+        "config IDLE_GUARD=30s (default)".to_owned(),
+        "config HANDOFF_AT=350000 (default)".to_owned(),
+        "config CONTEXT_WINDOW=1000000 (default)".to_owned(),
         "poweroff: not allowed".to_owned(),
         format!("control socket {sock}"),
     ];

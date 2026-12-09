@@ -13,11 +13,11 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M3 T6 (binary: request CLI, hook output, config).
+- M3 T7 (binary: watches and e2e).
 
 ## Next
 
-1. M3 T6, then the tasks in order.
+1. M3 T7, then the tasks in order.
 
 ## Waiting on the user
 

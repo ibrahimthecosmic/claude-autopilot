@@ -3,7 +3,8 @@
 //! No I/O and no clock: `now` is an argument (`CLOCK_BOOTTIME` since an
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
-//! Typing and the compaction flow live in [`typing`].
+//! Typing and the compaction flow live in `typing`, notices in `notices`,
+//! waits in `waits`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
