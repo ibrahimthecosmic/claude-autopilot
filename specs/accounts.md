@@ -82,8 +82,10 @@ work@example.com off
 - Read at start, and again whenever it changes: the wrapper watches the
   directory with inotify (`IN_CLOSE_WRITE`, `IN_MOVED_TO`, `IN_DELETE`,
   `IN_MOVED_FROM` for that name; no polling, I6). A directory that does
-  not exist yet is watched from its nearest existing parent and re-armed
-  when it appears. A watch that cannot be set (inotify limit) is logged;
+  not exist yet is watched from its nearest existing parent (`IN_CREATE`,
+  `IN_MOVED_TO`) and re-armed when it appears; a watched directory that
+  is removed (`IN_DELETE_SELF`, then `IN_IGNORED`: the watch is gone)
+  counts as the file deleted and is watched from its parent again. A watch that cannot be set (inotify limit) is logged;
   the policy read at start then stays until the wrapper exits.
 - Every read is logged with its outcome: the policy as read (modes,
   ranks, thresholds), "no policy file", or the reason it was rejected.
@@ -310,9 +312,14 @@ screen**.
 - cswap 0.3.2: `cswap status --json --offline` has `email` beside
   `activeAccountNumber` (probed 2026-12-10); `cswap list --json`
   `accounts[].email` (probed in M4).
-- Linux inotify on a directory reports `IN_MOVED_TO` for a rename into it
-  and `IN_CLOSE_WRITE` for a file written in place: unverified here;
-  probe at milestone open.
+- Linux inotify on the directory (probed 2026-12-10, kernel 7.0, rustix
+  1.1, `.tmp/probe-inotify`): a temporary file written then renamed over
+  the name gives `IN_CREATE`, `IN_CLOSE_WRITE`, `IN_MOVED_FROM` for the
+  temporary name and `IN_MOVED_TO` for the name; an in-place write gives
+  `IN_CLOSE_WRITE`; a delete `IN_DELETE`; removing the directory
+  `IN_DELETE_SELF` then `IN_IGNORED`; a watch on the parent sees the
+  directory created (`IN_CREATE | IN_ISDIR`). Events name the entry, so
+  the temporary file's own events are told apart by name.
 
 ## Acceptance
 

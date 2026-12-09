@@ -14,7 +14,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M6: T1 (inotify probe) next.
+- M6: T2 (`policy` module) next.
 
 ## Next
 

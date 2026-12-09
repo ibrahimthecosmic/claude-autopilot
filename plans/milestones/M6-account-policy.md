@@ -13,7 +13,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
 --warn-at N switch-back` returns to rank 1 after a compaction.
 
 ## Tasks
-- [ ] T1 Probe inotify on a watched directory: events for a rename into
+- [x] T1 Probe inotify on a watched directory: events for a rename into
   it, an in-place write, a delete, and the directory created after the
   watch — done when `specs/accounts.md` "Interactions" names the probe
   and its result; touches specs only (probe in `.tmp/`)
