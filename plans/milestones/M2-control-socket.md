@@ -1,0 +1,29 @@
+# M2 — Control socket, hooks, status line, planner skeleton, log
+
+Status: In progress · Branch: `m2-control-socket` · Opened 2026-12-09
+
+## Goal
+The wrapper hears the session: hooks and the status line report to it over
+the control socket, the pure planner turns those events into a turn state,
+every event and action is logged, and `claude-autopilot status` shows it.
+It still types nothing (I1).
+
+## Exit gate
+e2e: a fake claude calling the hook and status line commands drives the
+planner's turn state; live: the user's status line looks unchanged;
+`claude-autopilot status` shows the snapshot; probe: a sandboxed Bash
+reaches the socket (D11).
+
+## Tasks
+- [ ] T1 Spec gaps found at opening, fixed (`spec` skill) and logged as a D-entry: own subcommands (`hook`, `statusline`, `status`, `request`) in the launch rule and their clash with a one-word prompt; `status` from outside the session (no `CLAUDE_AUTOPILOT_SOCK`: every live wrapper in the runtime directory); hook commands use the wrapper's absolute path; the shell that runs the user's status line; the agent guide moves to M3; Acceptance names M2's tests — done when the spec says so; touches `specs/`.
+- [ ] T2 Core: protocol messages (`event`/`request` families, one JSON line each way), hook and snapshot parsing with per-field validation (missing or ill-typed → unknown), and the planner skeleton: `Planner::on_event(event, now) → Vec<Action>` with Starting/Busy/Settling/Idle, the 3 s settle timer, other-session events dropped, `/clear` adopting the new session id, subagent events ignored, Esc/Ctrl-C while Busy → Settling, Busy > 2 h logged, background tasks recorded — done when unit tests cover each rule; touches `claude-autopilot-core` (adds serde_json, `Value` only, no derive).
+- [ ] T3 Binary: runtime directory (0700, refused with another owner or mode → plain pass-through, logged), control socket (`<pid>.sock`, 0600, stale file unlinked, path exported as `CLAUDE_AUTOPILOT_SOCK`), log file with its header lines (no log → no action), non-blocking connections with the 1 s read deadline and 2 s reply, timers on `CLOCK_BOOTTIME`, user keystrokes classified for the planner; all in the existing poll loop — done when tests cover each; touches `claude-autopilot`.
+- [ ] T4 Settings: the wrapper's `--settings` file (hooks for every event in the spec table, `statusLine` → `claude-autopilot statusline`, `autoContinueAtUsageLimit: false`, runtime directory in the sandbox's allowed Unix sockets), merged into the user's own `--settings` (path or inline JSON; theirs win except those keys); the user's `statusLine` resolved from local project, project and user settings → `CLAUDE_AUTOPILOT_STATUSLINE`, `padding`/`refreshInterval` kept — done when the merge and resolution rules have tests; touches both crates (merge rule pure: core).
+- [ ] T5 Client subcommands: `hook <event>` and `statusline` (send the event, give up after 3 s, degrade to a silent exit 0; `statusline` then runs the user's command on the same stdin and prints its output unchanged), and `status` (state, snapshot figures, log path) — done when tests cover each, including no socket and a dead socket; touches `claude-autopilot`.
+- [ ] T6 e2e: a fake claude that calls the hook and status line commands as Claude Code would drives the planner through Starting → Busy → Settling → Idle, `status` shows its snapshot, another session's events and subagent events change nothing — done when the tests named in the spec's Acceptance pass; touches `claude-autopilot` tests.
+- [ ] T7 Probe: a sandboxed Bash in a real wrapped session reaches the socket with the allowlist entry; result recorded in a D-entry (spec changed if not).
+- [ ] T8 Live check (user): own status line unchanged under the wrapper; `claude-autopilot status` from another terminal shows the snapshot; idle wrapper 0% CPU over 60 s and RSS under 5 MB (I6); README "Status" updated.
+
+## Notes
+- User choices at opening (2026-12-09): serde_json through `Value` only, no derive; the agent guide moves to M3 with the requests it describes, so M2's hooks print nothing (the status line still prints the user's own).
+- Typing, notices, requests other than `status`, compaction: M3. Nothing is typed in M2.
