@@ -119,14 +119,27 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   subcommand (the list lives in `launch::SUBCOMMANDS`); the nesting marker
   is set; `CLAUDE_AUTOPILOT=off`. On this path `CLAUDE_AUTOPILOT_SOCK` is
   removed from the environment.
-- **Wrapped**: the wrapper adds one `--settings <file>` (in the runtime
-  directory) holding its hooks, its status line, `autoContinueAtUsageLimit:
-  false` (the wrapper, not Claude Code, handles limits; see "Limits") and
+- **Wrapped**: the wrapper puts one `--settings <file>` before the user's
+  arguments; the file is `<runtime directory>/<pid>.settings.json`, mode
+  0600, removed on exit (rule: `claude-autopilot-core` `settings`). It
+  holds the wrapper's hooks (one group per event, no matcher, so every
+  occurrence; `timeout` 10 s, a backstop behind the client's 3 s), its
+  status line, `autoContinueAtUsageLimit: false` (the wrapper, not Claude
+  Code, handles limits; see "Limits"; the docs scope this key to user and
+  managed settings, so whether `--settings` sets it is the M2 probe) and
   the runtime directory in the sandbox's allowed Unix sockets
   (`sandbox.network.allowUnixSockets`; documented for macOS, so whether
-  Linux honours it is the M2 probe). If the user
-  passed `--settings` (a path or inline JSON), the wrapper merges its keys
-  into a copy (theirs win, except the keys above).
+  Linux honours it is the M2 probe too). If the user passed `--settings`
+  (a path, relative to the cwd, or inline JSON starting with `{`; options
+  end at `--`), the wrapper builds the file from a copy of theirs and
+  drops their argument: their keys are kept, except that the wrapper's
+  hook group is appended to each event's groups, `statusLine` is the
+  wrapper's, `autoContinueAtUsageLimit` is `false`, and the runtime
+  directory is appended to the socket list (a value of the wrong type
+  under those keys is replaced). A user `--settings` that cannot be used
+  (no value, given twice, unreadable, not a JSON object) leaves the
+  arguments as given and installs nothing, logged: Claude Code reports a
+  bad value itself, and the session runs as plain claude (I1, I5).
 - **Terminal**: the user's terminal goes to raw mode for the session and
   is restored on every exit path (normal exit, signal, panic). The pty
   takes the terminal's size at start and on every `SIGWINCH`.
@@ -183,7 +196,11 @@ The user's
 `statusLine` (command and its other keys: `padding`, `refreshInterval`,
 `hideVimModeIndicator`) is resolved at start from the settings Claude Code
 would use, highest first: the user's own `--settings`, local project,
-project, user (files under the launch cwd's `.claude/` and `~/.claude/`).
+project, user (`settings.local.json` and `settings.json` under the launch
+cwd's `.claude/`, then `settings.json` under `CLAUDE_CONFIG_DIR`, else
+`~/.claude/`). The first source that sets `statusLine` decides; one that
+is not `type: command` with a command runs nothing; a file that is
+unreadable or not a JSON object is skipped; each logged.
 A managed `statusLine` outranks the wrapper's: then no snapshot ever
 arrives, which the wrapper logs once after the first turn;
 its command goes to the session in `CLAUDE_AUTOPILOT_STATUSLINE`, the other
@@ -524,7 +541,11 @@ Tests are named when the milestone that builds them opens.
   `status_line_is_not_delayed_by_a_slow_wrapper`; settings merge and the
   user's `statusLine` resolution: `crates/claude-autopilot-core/tests/it/settings.rs`
   `wrapper_keys_win_and_user_keys_are_kept`,
-  `user_status_line_resolved_local_then_project_then_user`.
+  `user_status_line_resolved_local_then_project_then_user`; the settings
+  file in a session: `crates/claude-autopilot/tests/it/settings.rs`
+  `user_settings_are_merged_and_the_status_line_passed_on`,
+  `status_line_comes_from_the_project_without_a_flag`,
+  `unreadable_user_settings_leave_the_arguments_unchanged`.
 - Turn state (M2): `crates/claude-autopilot-core/tests/it/planner.rs`:
   `starting_until_session_start`, `busy_on_prompt_tools_and_new_prompt_id`,
   `settles_then_idle_after_3s_without_events`,

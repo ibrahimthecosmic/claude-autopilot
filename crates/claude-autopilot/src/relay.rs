@@ -13,6 +13,7 @@ use rustix::process::{Pid, Signal, WaitOptions};
 
 use crate::control::{self, Control};
 use crate::pty::Pty;
+use crate::settings;
 use crate::term::{self, RawMode};
 
 /// Set in the session's environment: a wrapper that finds it set is nested
@@ -42,6 +43,7 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
         pipes.push((sig, rx));
     }
     let mut control = Control::start(program, args.len());
+    let prepared = control.as_mut().and_then(|c| c.install_settings(args));
     let real = program.to_string_lossy();
     let sock = control
         .as_ref()
@@ -55,6 +57,11 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
         Some(path) => env.push((control::SOCK_VAR, path.as_str())),
         None => env_remove.push(control::SOCK_VAR),
     }
+    match prepared.as_ref().and_then(|p| p.status_line.as_deref()) {
+        Some(cmd) => env.push((settings::STATUSLINE_VAR, cmd)),
+        None => env_remove.push(settings::STATUSLINE_VAR),
+    }
+    let args = prepared.as_ref().map_or(args, |p| p.args.as_slice());
     let (pty, child) = Pty::spawn(program, args, term::size(), &env, &env_remove)?;
     let status = relay(&pty, &child, &pipes, control.as_mut());
     if let (Ok(code), Some(c)) = (&status, control.as_mut()) {

@@ -4,4 +4,5 @@ mod channel;
 mod harness;
 mod passthrough;
 mod session;
+mod settings;
 mod statusline;

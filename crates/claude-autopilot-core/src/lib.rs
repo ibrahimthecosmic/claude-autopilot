@@ -10,5 +10,6 @@ pub mod keys;
 pub mod launch;
 pub mod planner;
 pub mod protocol;
+pub mod settings;
 pub mod snapshot;
 pub mod utc;

@@ -24,6 +24,7 @@ echo "ARGS:$*"
 [ -t 0 ] && echo "SIZE:$(stty size)"
 echo "NESTED:${CLAUDE_AUTOPILOT_ACTIVE:-}"
 echo "SOCK:${CLAUDE_AUTOPILOT_SOCK:-}"
+echo "STATUSLINE:${CLAUDE_AUTOPILOT_STATUSLINE:-}"
 echo "READY"
 # bash runs a trap only between commands, so read in short slices. A
 # slice that times out mid-line leaves the bytes it read in `part` (bash
@@ -45,8 +46,9 @@ done
 "#;
 
 /// The test's own directory: the fake claude, and the wrapper's runtime
-/// (`run/`) and state (`state/`) directories, so no test touches the
-/// user's. Kept short: a socket path must fit in 108 bytes.
+/// (`run/`), state (`state/`) and Claude Code user settings (`config/`)
+/// directories, so no test touches the user's. The wrapper runs in it, so
+/// its `.claude/` holds the project settings. Kept short: a socket path must fit in 108 bytes.
 pub fn test_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("ca-it-{}-{name}", std::process::id()))
 }
@@ -114,6 +116,9 @@ pub fn start_with(
         .env_remove("CLAUDE_AUTOPILOT_SOCK")
         .env("XDG_RUNTIME_DIR", dir.join("run"))
         .env("XDG_STATE_HOME", dir.join("state"))
+        .env("CLAUDE_CONFIG_DIR", dir.join("config"))
+        .env_remove("CLAUDE_AUTOPILOT_STATUSLINE")
+        .current_dir(&dir)
         .envs(env.iter().copied())
         .stdin(Stdio::from(slave.try_clone().expect("dup")))
         .stdout(Stdio::from(slave.try_clone().expect("dup")))
@@ -149,8 +154,14 @@ impl Drop for Wrapped {
 impl Wrapped {
     /// The control socket the session got (empty when none); waits for it.
     pub fn sock(&mut self) -> String {
+        self.printed("SOCK")
+    }
+
+    /// The rest of the fake's `<key>:` line; waits for the fake's start.
+    pub fn printed(&mut self, key: &str) -> String {
         self.expect("READY");
-        let start = self.output.find("SOCK:").expect("fake prints SOCK") + "SOCK:".len();
+        let tag = format!("{key}:");
+        let start = self.output.find(&tag).expect("fake prints the key") + tag.len();
         self.output[start..]
             .split(['\r', '\n'])
             .next()

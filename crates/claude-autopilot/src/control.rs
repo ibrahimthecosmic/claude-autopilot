@@ -6,6 +6,7 @@
 //! Spec: specs/autopilot.md "Processes and channels", "Clocks".
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
@@ -22,6 +23,7 @@ use rustix::time::{
 
 use crate::log::Log;
 use crate::runtime;
+use crate::settings;
 
 /// Environment variable naming the control socket in the session.
 pub const SOCK_VAR: &str = "CLAUDE_AUTOPILOT_SOCK";
@@ -67,6 +69,7 @@ pub struct Control {
     timer: OwnedFd,
     deadlines: BTreeMap<Timer, Duration>,
     cwd: String,
+    settings_file: Option<PathBuf>,
 }
 
 impl Control {
@@ -132,6 +135,7 @@ impl Control {
                     timer,
                     deadlines: BTreeMap::new(),
                     cwd,
+                    settings_file: None,
                 })
             }
             Err(e) => {
@@ -147,6 +151,15 @@ impl Control {
     /// The control socket's path, for the session's environment.
     pub fn sock(&self) -> &Path {
         &self.sock
+    }
+
+    /// Writes the session's settings file beside the socket; the file is
+    /// removed with the socket. `None`: run with the user's arguments.
+    pub fn install_settings(&mut self, args: &[OsString]) -> Option<settings::Prepared> {
+        let dir = self.sock.parent()?.to_path_buf();
+        let p = settings::prepare(args, &dir, &mut self.log)?;
+        self.settings_file = Some(p.file.clone());
+        Some(p)
     }
 
     fn accepting(&self) -> bool {
@@ -358,6 +371,9 @@ impl Control {
 impl Drop for Control {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.sock);
+        if let Some(f) = &self.settings_file {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }
 

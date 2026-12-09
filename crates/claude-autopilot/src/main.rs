@@ -8,6 +8,7 @@ mod log;
 mod pty;
 mod relay;
 mod runtime;
+mod settings;
 mod term;
 
 use std::ffi::OsString;
