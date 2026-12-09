@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use claude_autopilot_core::planner::TurnState;
+use claude_autopilot_core::planner::{Input, SETTLE, Timer, TurnState};
 use claude_autopilot_core::protocol::{Message, Reply, Request, request_line};
 use claude_autopilot_core::request::{
     Command, Compact, CompactArgs, DEFAULT_WAIT_TIMEOUT, InstructionsFrom, MAX_INSTRUCTIONS, Then,
@@ -189,6 +189,23 @@ fn requests_while_compacting_are_rejected() {
 
 #[test]
 fn cancel_drops_the_request_and_the_wait() {
+    // An armed wait (from a --then wait compaction) is cancelled too.
+    let mut p = idle();
+    request(&mut p, Request::Compact(compact(Then::Wait)), T0 + SETTLE);
+    p.on_event(Input::Timer(Timer::Enter), T0 + SETTLE * 2);
+    p.on_event(
+        ev("PreCompact", &json!({"trigger": "manual"})),
+        T0 + SETTLE * 2,
+    );
+    p.on_event(ev("PostCompact", &json!({})), T0 + SETTLE * 3);
+    assert!(p.status_json()["wait"].is_string());
+    let r = request(&mut p, Request::Cancel, T0 + SETTLE * 4);
+    assert!(
+        matches!(&r, Reply::Accepted(m) if m.contains("the wait for")),
+        "{r:?}"
+    );
+    assert_eq!(p.status_json()["wait"], json!(null));
+
     let mut p = idle();
     let r = request(&mut p, Request::Cancel, T0);
     assert_eq!(r, Reply::Accepted("nothing to cancel".into()));

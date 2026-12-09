@@ -9,12 +9,14 @@
 
 mod notices;
 mod typing;
+mod waits;
 
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
     continue_message,
 };
+pub use waits::{WALL_CHECK, Watch, wake_message};
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -76,6 +78,8 @@ pub enum Timer {
     Reaction,
     /// A compaction has run too long.
     CompactCap,
+    /// Read the wall clock: the wrapper answers with [`Input::Wall`].
+    Wall,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -102,6 +106,12 @@ pub enum Input {
     Timer(Timer),
     /// A request from a client; the planner's answer is a [`Action::Reply`].
     Request(Request),
+    /// The wall clock, Unix seconds: the answer to [`Timer::Wall`].
+    Wall(i64),
+    /// A watched process exited.
+    PidExited(i32),
+    /// A watched path appeared.
+    FileAppeared(String),
 }
 
 /// What the planner asks the wrapper to do.
@@ -115,6 +125,10 @@ pub enum Action {
     Reply(Reply),
     /// Write these bytes to the session's terminal, as typed keys.
     Write(Vec<u8>),
+    /// Start watching for a wait.
+    Watch(Watch),
+    /// Stop every watch.
+    Unwatch,
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -154,7 +168,7 @@ pub struct Planner {
     handoff_line: Option<String>,
     notices: Vec<notices::Notice>,
     context_step: Option<u64>,
-    waiting: Option<Compact>,
+    wait: Option<waits::Wait>,
 }
 
 impl Default for Planner {
@@ -202,7 +216,7 @@ impl Planner {
             handoff_line: None,
             notices: Vec::new(),
             context_step: None,
-            waiting: None,
+            wait: None,
         }
     }
 
@@ -276,10 +290,15 @@ impl Planner {
                     )));
                 }
             }
-            Input::Timer(Timer::Type) => {}
             Input::Timer(Timer::Enter) => self.on_enter(now, &mut out),
             Input::Timer(Timer::Reaction) => self.on_reaction_deadline(now, &mut out),
             Input::Timer(Timer::CompactCap) => self.on_compact_cap(now, &mut out),
+            // Type only re-checks (below); the wrapper answers Wall with
+            // the wall clock instead.
+            Input::Timer(Timer::Type | Timer::Wall) => {}
+            Input::Wall(wall) => self.on_wall(wall, now, &mut out),
+            Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
+            Input::FileAppeared(path) => self.on_file(&path, &mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -288,13 +307,19 @@ impl Planner {
     /// The state for `status`: unknown is `null`.
     #[must_use]
     pub fn status_json(&self) -> Value {
+        let state = if self.state == TurnState::Idle && self.wait.is_some() {
+            "Waiting".to_owned()
+        } else {
+            self.state.to_string()
+        };
         json!({
-            "state": self.state.to_string(),
+            "state": state,
             "session_id": self.session_id,
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
             "request": self.pending.as_ref().map(Compact::summary),
+            "wait": self.wait_summary(),
             "notices": self.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         })
     }
@@ -304,12 +329,20 @@ impl Planner {
             Request::Status => Reply::Status(self.status_json()),
             Request::Compact(c) => self.on_compact(c, out),
             Request::Cancel => {
+                let mut gone = Vec::new();
                 if let Some(old) = self.pending.take() {
-                    out.push(Action::Log(format!("request cancelled: {}", old.summary())));
-                    Reply::Accepted("cancelled the pending compact request".into())
-                } else {
+                    gone.push(old.summary());
+                }
+                if let Some(w) = self.disarm_wait(out) {
+                    gone.push(w);
+                }
+                if gone.is_empty() {
                     out.push(Action::Log("cancel with nothing pending".into()));
                     Reply::Accepted("nothing to cancel".into())
+                } else {
+                    let what = gone.join(", ");
+                    out.push(Action::Log(format!("cancelled: {what}")));
+                    Reply::Accepted(format!("cancelled {what}"))
                 }
             }
             Request::Poweroff => {
@@ -340,6 +373,12 @@ impl Planner {
             out.push(Action::Log(format!("request replaced: {}", old.summary())));
             msg.push_str("replaced the pending compact request; ");
         }
+        if let Some(w) = self.disarm_wait(out) {
+            out.push(Action::Log(format!("the new request cancels {w}")));
+            msg.push_str("cancelled ");
+            msg.push_str(&w);
+            msg.push_str("; ");
+        }
         msg.push_str("/compact will be typed when the session is idle");
         Reply::Accepted(msg)
     }
@@ -364,7 +403,7 @@ impl Planner {
             }
             (Some(cur), _) if *cur == h.session_id => {}
             (Some(_), Some(source)) if source.adopts() => {
-                let dropped = self.drop_pending();
+                let dropped = self.drop_pending(out);
                 out.push(Action::Log(format!(
                     "session {} adopted ({source}); {dropped}",
                     h.session_id
@@ -471,7 +510,7 @@ impl Planner {
 
     /// Drops the pending request and everything typed or due for this
     /// conversation; says what went.
-    fn drop_pending(&mut self) -> String {
+    fn drop_pending(&mut self, out: &mut Vec<Action>) -> String {
         let mut gone = Vec::new();
         if let Some(c) = self.pending.take() {
             gone.push(c.summary());
@@ -481,6 +520,9 @@ impl Planner {
         }
         if let Some(m) = self.next_message.take() {
             gone.push(format!("the message {m:?}"));
+        }
+        if let Some(w) = self.disarm_wait(out) {
+            gone.push(w);
         }
         self.typing = None;
         self.awaiting = None;

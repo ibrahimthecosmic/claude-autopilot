@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use claude_autopilot_core::planner::{
     Action, COMPACT_CAP, FALLBACK_INSTRUCTIONS, Input, Planner, SETTLE, Timer, TurnState,
+    WALL_CHECK, Watch,
 };
 use claude_autopilot_core::protocol::Request;
 use claude_autopilot_core::request::{Compact, Then};
@@ -180,17 +181,136 @@ fn failed_compaction_ends_idle_with_a_notice() {
     assert_eq!(r.typed(), "/compact\r");
 }
 
-#[test]
-fn then_wait_types_nothing_and_wakes_once() {
+/// A `--then wait` request for `/w/done` or pid 77, compacted; the wait is
+/// armed at 10 s and the wall clock first read at 10 s (Unix 1000).
+fn waiting(timeout: Duration) -> (Run, Vec<Action>) {
     let mut r = Run::new();
     let mut c = compact(Then::Wait);
     c.wait_file = Some("/w/done".into());
-    r.compact(c);
-    r.at(10 + SETTLE.as_secs(), Input::Timer(Timer::Settle));
+    c.wait_pid = Some(77);
+    c.timeout = timeout;
+    c.handoff = Some("/w/h.md".into());
+    r.at(0, Input::Request(Request::Compact(c)));
+    r.at_ms(500, Input::Timer(Timer::Enter));
+    r.at(1, ev("PreCompact", &json!({"trigger": "manual"})));
+    let armed = r.at(10, ev("PostCompact", &json!({})));
+    r.at(10, Input::Wall(1000));
+    (r, armed)
+}
+
+#[test]
+fn then_wait_types_nothing_and_wakes_once() {
+    let (mut r, armed) = waiting(Duration::from_hours(12));
+    assert!(armed.contains(&Action::Watch(Watch::Pid(77))), "{armed:?}");
+    assert!(armed.contains(&Action::Watch(Watch::File("/w/done".into()))));
+    r.at(13, Input::Timer(Timer::Settle));
     r.at(90, Input::Timer(Timer::Type));
+    assert_eq!(r.typed(), "/compact\r", "nothing typed while waiting");
+    assert_eq!(r.p.status_json()["state"], "Waiting");
+    let a = r.at(100, Input::PidExited(77));
+    assert!(a.contains(&Action::Unwatch));
+    let wake = "Autopilot: pid 77 exited. Read /w/h.md and continue.";
+    assert!(r.typed().ends_with(wake), "{}", r.typed());
+    r.at_ms(100_500, Input::Timer(Timer::Enter));
+    r.at(101, ev("UserPromptSubmit", &json!({"prompt": wake})));
+    // The other conditions are spent: they wake nothing.
+    r.at(200, Input::FileAppeared("/w/done".into()));
+    r.at(200, Input::Wall(1_000_000));
+    r.at(300, ev("Stop", &json!({})));
+    r.at(303, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed().matches("Autopilot:").count(), 1, "{}", r.typed());
+}
+
+#[test]
+fn wake_survives_unrelated_turns() {
+    let (mut r, _) = waiting(Duration::from_hours(12));
+    // A background task finishing starts a turn of its own meanwhile.
+    r.at(
+        20,
+        ev(
+            "UserPromptSubmit",
+            &json!({"prompt": "<task-notification>done</task-notification>"}),
+        ),
+    );
+    r.at(40, ev("Stop", &json!({})));
+    r.at(43, Input::Timer(Timer::Settle));
+    // The file appears while another turn runs: the wake waits for Idle.
+    r.at(
+        50,
+        ev(
+            "UserPromptSubmit",
+            &json!({"prompt": "<task-notification>x</task-notification>"}),
+        ),
+    );
+    r.at(51, Input::FileAppeared("/w/done".into()));
+    assert_eq!(r.typed(), "/compact\r");
+    r.at(60, ev("Stop", &json!({})));
+    r.at(63, Input::Timer(Timer::Settle));
+    assert!(
+        r.typed()
+            .ends_with("Autopilot: /w/done appeared. Read /w/h.md and continue."),
+        "{}",
+        r.typed()
+    );
+}
+
+#[test]
+fn wait_times_out() {
+    let (mut r, _) = waiting(Duration::from_mins(90));
+    r.at(13, Input::Timer(Timer::Settle));
+    r.at(70, Input::Wall(1000 + 90 * 60 - 1));
+    assert_eq!(r.typed(), "/compact\r");
+    r.at(130, Input::Wall(1000 + 90 * 60));
+    assert!(
+        r.typed()
+            .ends_with("Autopilot: the wait timed out. Read /w/h.md and continue."),
+        "{}",
+        r.typed()
+    );
+}
+
+#[test]
+fn wall_clock_wake_only_while_waiting() {
+    let (mut r, armed) = waiting(Duration::from_hours(12));
+    // Armed: the wall clock is read at once, then every minute at most.
     assert_eq!(
-        r.typed(),
-        "/compact\r",
-        "nothing typed after a --then wait compaction"
+        armed
+            .iter()
+            .filter(|a| matches!(a, Action::SetTimer(Timer::Wall, _)))
+            .count(),
+        1
+    );
+    let a = r.at(70, Input::Wall(1060));
+    assert_eq!(
+        a.iter().find_map(|a| match a {
+            Action::SetTimer(Timer::Wall, at) => Some(*at),
+            _ => None,
+        }),
+        Some(T + Duration::from_secs(70) + WALL_CHECK)
+    );
+    // Near the deadline the check comes sooner.
+    let a = r.at(80, Input::Wall(1000 + 12 * 3600 - 5));
+    assert!(
+        a.contains(&Action::SetTimer(Timer::Wall, T + Duration::from_secs(85))),
+        "{a:?}"
+    );
+    // Cancelled: no more wall-clock wakes.
+    let a = r.at(81, Input::Request(Request::Cancel));
+    assert!(a.contains(&Action::Unwatch));
+    let a = r.at(85, Input::Wall(1000 + 12 * 3600));
+    assert!(
+        !a.iter()
+            .any(|a| matches!(a, Action::SetTimer(Timer::Wall, _))),
+        "{a:?}"
+    );
+    assert_eq!(r.typed(), "/compact\r");
+    // Without a wait the planner never asks for the wall clock.
+    let mut p = Planner::new();
+    let mut all = Vec::new();
+    all.extend(p.on_event(ev("SessionStart", &json!({"source": "startup"})), T));
+    all.extend(p.on_event(Input::Timer(Timer::Settle), T + SETTLE));
+    assert!(
+        !all.iter()
+            .any(|a| matches!(a, Action::SetTimer(Timer::Wall, _)))
     );
 }

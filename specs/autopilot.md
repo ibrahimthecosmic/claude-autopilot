@@ -391,7 +391,9 @@ on compaction.
    (without a handoff: `Autopilot: compaction done. Continue the task.`).
 5. `--then wait`: type nothing; arm the wait condition. When it fires, type
    (typing rules apply) `Autopilot: <pid N exited | PATH appeared |
-   the wait timed out>. Read <handoff> and continue.` Turns that ran
+   the wait timed out>. Read <handoff> and continue.` (without a handoff:
+   `… Continue the task.`); the first condition to fire disarms the
+   others, and `status` shows the state as Waiting while one is armed. Turns that ran
    meanwhile (a background task or Claude's own watcher woke it) do not
    cancel the wake: a redundant wake costs one short turn; a missed one
    costs the night. Only `request cancel` or a new request cancels it.

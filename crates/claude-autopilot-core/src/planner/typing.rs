@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::{Action, Compaction, Planner, SETTLE, Timer, TurnState};
 use crate::protocol::Reply;
-use crate::request::{Compact, Then};
+use crate::request::Then;
 
 /// Between the typed text and its Enter (D11: an Enter in the same write
 /// is taken as part of a paste).
@@ -313,11 +313,5 @@ impl Planner {
         if self.state == TurnState::Compacting && now >= self.compacting_since + COMPACT_CAP {
             self.fail_compaction("no end after 10 min", out);
         }
-    }
-
-    /// Arms the wait of a `--then wait` request.
-    fn arm_wait(&mut self, req: Compact, _now: Duration, out: &mut Vec<Action>) {
-        out.push(Action::Log(format!("waiting: {}", req.summary())));
-        self.waiting = Some(req);
     }
 }

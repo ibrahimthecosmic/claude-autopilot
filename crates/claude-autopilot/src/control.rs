@@ -33,6 +33,11 @@ const MAX_CONNS: usize = 16;
 const READ_DEADLINE: Duration = Duration::from_secs(1);
 
 /// The current `CLOCK_BOOTTIME` reading: the planner's `now`.
+/// The wall clock, Unix seconds: what wait timeouts are measured on.
+fn wall_now() -> i64 {
+    rustix::time::clock_gettime(ClockId::Realtime).tv_sec
+}
+
 fn boot_now() -> Duration {
     let t = rustix::time::clock_gettime(ClockId::Boottime);
     Duration::new(
@@ -325,6 +330,8 @@ impl Control {
                 }
                 Action::Reply(r) => reply = r,
                 Action::Write(bytes) => self.typed.extend_from_slice(&bytes),
+                Action::Watch(w) => self.log.line(&format!("watch {w:?}: not watched yet")),
+                Action::Unwatch => {}
             }
         }
         if rearm {
@@ -345,7 +352,12 @@ impl Control {
             .collect();
         for kind in due {
             self.deadlines.remove(&kind);
-            self.apply(Input::Timer(kind));
+            let input = if kind == Timer::Wall {
+                Input::Wall(wall_now())
+            } else {
+                Input::Timer(kind)
+            };
+            self.apply(input);
         }
         self.arm();
     }
