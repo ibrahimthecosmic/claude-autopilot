@@ -128,8 +128,8 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   Code, handles limits; see "Limits"; the docs scope this key to user and
   managed settings, so whether `--settings` sets it is the M2 probe) and
   the runtime directory in the sandbox's allowed Unix sockets
-  (`sandbox.network.allowUnixSockets`; documented for macOS, so whether
-  Linux honours it is the M2 probe too). If the user passed `--settings`
+  (`sandbox.network.allowUnixSockets`; documented for macOS, and on Linux
+  a sandboxed Bash reaches the socket with it, D15). If the user passed `--settings`
   (a path, relative to the cwd, or inline JSON starting with `{`; options
   end at `--`), the wrapper builds the file from a copy of theirs and
   drops their argument: their keys are kept, except that the wrapper's
@@ -192,8 +192,8 @@ and the command's stdout, stderr, exit status and signals are exactly its
 own; nothing outlives it but the helper, for at most 3 s. A snapshot over
 64 KiB is not sent (the command still runs). A shell that cannot start
 prints nothing and exits 0. The command runs through the shell Claude Code
-uses for a `statusLine` command (`sh -c` until the M2 probe, recorded as a
-D-entry), with the inherited cwd and environment. Without a user command
+uses for a `statusLine` command (`sh -c`, D15), with the inherited cwd and
+environment. Without a user command
 the status line sends the snapshot itself and prints nothing.
 The user's
 `statusLine` (command and its other keys: `padding`, `refreshInterval`,
@@ -480,8 +480,7 @@ lines, shell-style comments). Environment wins.
 ## Edge cases and failure modes
 
 - Sandboxed Bash cannot reach the socket → `request` exits 3 with the
-  reason; the allowlist entry in the wrapper's settings is meant to
-  prevent it (M2 probe).
+  reason; the allowlist entry in the wrapper's settings prevents it (D15).
 - The session id is adopted from the first `SessionStart`, and again from
   any `SessionStart` with source `clear`, `resume` or `fork` (a new
   conversation in the same process): pending request, waits and notices

@@ -4,9 +4,12 @@ Run an interactive Claude Code session unattended — overnight, say — without
 anyone at the keyboard to run `/compact`, switch accounts or wait out a usage
 limit.
 
-> **Status: in development.** M1 works: `claude-autopilot` runs Claude Code
-> under a pty and passes everything through (keys, output, resize, Ctrl-C,
-> exit code); it takes no action yet. Ctrl-Z does not suspend the session
+> **Status: in development.** `claude-autopilot` runs Claude Code under a
+> pty and passes everything through (keys, output, resize, Ctrl-C, exit
+> code). It also listens: hooks and your own status line report to it, it
+> tracks whether Claude is working, logs every event, and
+> `claude-autopilot status` shows the session's state, context and usage
+> windows. It takes no action yet. Ctrl-Z does not suspend the session
 > (known, being worked on). The design is in [specs/autopilot.md](specs/autopilot.md)
 > and the build order in [plans/roadmap.md](plans/roadmap.md). This README
 > describes how it will be used; each section says which milestone delivers it.

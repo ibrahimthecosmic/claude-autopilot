@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D14**. Newest first. Grep, never read whole:
+**Max: D15**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,26 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D15 · 2026-12-09 · Live probe: sandboxed Bash reaches the socket; status line runs under sh
+
+**Decision.** Keep the design as specified: the runtime directory in
+`sandbox.network.allowUnixSockets` lets a sandboxed Bash reach the control
+socket on Linux, and the user's status line command runs through `sh -c`.
+**Why.** Live probe in a wrapped Claude Code 2.1.340 session with the
+sandbox enabled through the user's own `--settings` (merged by the
+wrapper): Claude ran `claude-autopilot status` with the Bash tool, sandbox
+on, and got the status block (exit 0). A probe `statusLine` command run by
+plain Claude Code found itself in `/bin/sh` (dash), child of `claude`, so
+the wrapper's `sh -c` is the same shell. The same session showed the turn
+state from hooks (SessionStart → Settling → Idle, UserPromptSubmit → Busy,
+Stop → Settling → Idle 3 s later), the user's status line unchanged, and
+an idle wrapper at 2.6 MB RSS with no CPU time over 60 s (I6). Seen on the
+way: the first snapshot of a session has no `rate_limits` and no
+`prompt_id` (both arrive later) and `current_usage` is null before the
+first request, so those read as unknown, as the spec allows.
+**Rejected.** Nothing changed. **Source.** M2 T7/T8, user's live run
+2026-12-09.
 
 ## D14 · 2026-12-09 · Library errors written by hand, no thiserror
 
