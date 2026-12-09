@@ -10,7 +10,7 @@ switch-back, the accounts screen (`specs/accounts.md`, D25).
 `scripts/check --all` green with every `specs/accounts.md` Acceptance
 test; probe: inotify events for a rename and an in-place write recorded
 in the spec; live (with the user's go-ahead): `scripts/live-check
---warn-at N switch-back` returns to rank 1 after a compaction.
+switch-back` returns to rank 1 after a compaction.
 
 ## Tasks
 - [x] T1 Probe inotify on a watched directory: events for a rename into
@@ -50,11 +50,11 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   `accounts --list` — done when `list_prints_the_policy`,
   `list_exits_1_on_an_invalid_file` pass and "Real binary and
   pass-through" names `accounts`; touches both crates (`launch`)
-- [ ] T7 The accounts screen: rows, keys, threshold entry, atomic save,
+- [x] T7 The accounts screen: rows, keys, threshold entry, atomic save,
   change-on-disk check, terminal restore, too-small terminal; README
   usage — done when `screen_edits_and_saves`,
   `screen_restores_the_terminal` pass; touches `claude-autopilot`
-- [ ] T8 `scripts/live-check --warn-at N switch-back`: a ranked policy,
+- [x] T8 `scripts/live-check switch-back`: a ranked policy,
   a forced compaction, the check returns to rank 1 — done when the mode
   runs against fakes in a dry run; the real run waits for the user's
   go-ahead (it moves every session)

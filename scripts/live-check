@@ -16,6 +16,14 @@ Phases (default: compact and wait, in this order; the others only when named):
             every Claude Code session of the user's: ask first. The account
             the run started on is switched back to at the end, whatever
             happened.
+  switch-back
+            With an account policy (in a scratch XDG_CONFIG_HOME, never your
+            own) ranking another account that is at least 10 points under
+            its threshold first and the current one second, Claude asks for
+            a compaction; the wrapper, not exhausted, switches back up to
+            rank 1 and continues. Moves every session like `switch`: ask
+            first. The starting account is switched back to at the end.
+            --dry-run prints the plan and stops before any session.
   idle      With nothing to do, the wrapper and its leader each use no
             CPU over 60 s (utime + stime in /proc do not move) and have an
             RSS under 5 MB (I6).
@@ -42,14 +50,45 @@ ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("--model", default="haiku")
 ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "claude-autopilot-live"))
 ap.add_argument("--warn-at", type=int, help="QUOTA_WARN_AT for the session (the switch phase)")
-ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait, switch, idle, poweroff (default: compact wait)")
+ap.add_argument("--dry-run", action="store_true", help="switch-back: print the plan and stop before the session")
+ap.add_argument("phases", nargs="*", metavar="phase",
+                help="compact, wait, switch, switch-back, idle, poweroff (default: compact wait)")
 args = ap.parse_args()
 phases = args.phases or ["compact", "wait"]
-KNOWN = {"compact", "wait", "switch", "idle", "poweroff"}
+KNOWN = {"compact", "wait", "switch", "switch-back", "idle", "poweroff"}
 if set(phases) - KNOWN:
     ap.error(f"unknown phase: {', '.join(sorted(set(phases) - KNOWN))}")
 if "switch" in phases and not args.warn_at:
     ap.error("the switch phase needs --warn-at below the current account's highest window")
+
+CSWAP_BIN = os.environ.get("CSWAP", "cswap")
+back = None
+if "switch-back" in phases:
+    def cswap_json(*a):
+        return json.loads(subprocess.run([CSWAP_BIN, *a], capture_output=True, text=True, check=True).stdout)
+
+    def top(a):
+        u = a.get("usage") or {}
+        return max(((u.get(w) or {}).get("pct") if (u.get(w) or {}).get("pct") is not None else 100)
+                   for w in ("fiveHour", "sevenDay"))
+
+    warn = args.warn_at or 90
+    st, lst = cswap_json("status", "--json", "--offline"), cswap_json("list", "--json")
+    start = next((a for a in lst["accounts"] if a["number"] == st["activeAccountNumber"]), None)
+    if not start or not st.get("email") or top(start) >= warn:
+        sys.exit(f"switch-back: the current account must be known, have an email and be under {warn}%")
+    cands = [a for a in lst["accounts"] if a["number"] != start["number"] and a.get("usageStatus") == "ok"
+             and a.get("email") and top(a) <= warn - 10]
+    if not cands:
+        sys.exit(f"switch-back: no other account is at least 10 points under {warn}%")
+    rank1 = min(cands, key=top)
+    back = {"start": start["number"], "rank1": rank1["number"],
+            "policy": f"{rank1['email']} ranked\n{st['email']} ranked\n"}
+    print(f"switch-back plan: start on account {start['number']} (highest window {top(start):.0f}%), "
+          f"rank 1 is account {rank1['number']} (highest window {top(rank1):.0f}%), threshold {warn}%")
+    print("policy (scratch XDG_CONFIG_HOME):\n" + back["policy"], end="")
+    if args.dry_run:
+        sys.exit(0)
 
 BASE = args.dir
 PROJ, STATE = f"{BASE}/proj", f"{BASE}/state"
@@ -89,6 +128,12 @@ if args.warn_at:
     env["QUOTA_WARN_AT"] = str(args.warn_at)
 env["PATH"] = f"{REPO}/target/release:" + env["PATH"]
 env["XDG_STATE_HOME"] = STATE
+if back:
+    # Never the user's own policy file.
+    env["XDG_CONFIG_HOME"] = f"{BASE}/xdg"
+    os.makedirs(f"{BASE}/xdg/claude-autopilot")
+    with open(f"{BASE}/xdg/claude-autopilot/accounts", "w") as f:
+        f.write(back["policy"])
 env.setdefault("TERM", "xterm-256color")
 FAKE_BIN = f"{BASE}/bin"
 SYSTEMCTL_CALLS = f"{BASE}/systemctl.calls"
@@ -279,6 +324,28 @@ if "switch" in phases:
             ev(f"switched back to account {start_account}: exit {r.returncode}")
         else:
             ev("the starting account was unknown: not switched back; check `cswap status`")
+
+if back:
+    try:
+        check((status().get("policy") or {}).get("state") == "valid", "the scratch policy is in force")
+        check((status().get("policy") or {}).get("current", {}).get("rank") == 2, "the session starts on rank 2")
+        with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
+            f.write("Task (the user asks for it): append a line EPSILON to notes.txt, then reply DONE. Nothing else.\n")
+        with open(f"{PROJ}/.tmp/compact.md", "w") as f:
+            f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
+        say("Reply with the single word READY and nothing else.")
+        until(lambda: status().get("state") == "Idle", 180, "Idle after a first turn")
+        say("Run exactly this shell command and then end your turn with the one-word reply WAITING "
+            "(do nothing else yet: the task comes after the compaction): claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
+        compacts += 1
+        until(lambda: typed("/compact") >= compacts, 240, "/compact typed")
+        until(lambda: "switching back up the ranks" in wlog(), 240, "the wrapper switched back up the ranks")
+        until(lambda: "EPSILON" in notes(), 240, "continued after the switch-back")
+        until(lambda: status().get("state") == "Idle", 120, "Idle again")
+        check(status().get("account") == back["rank1"], f"status shows account {back['rank1']} (rank 1)")
+    finally:
+        r = subprocess.run([CSWAP_BIN, "switch", str(back["start"])], capture_output=True, text=True)
+        ev(f"switched back to account {back['start']}: exit {r.returncode}")
 
 if "idle" in phases:
     until(lambda: status().get("state") == "Idle", 120, "Idle before the measure")

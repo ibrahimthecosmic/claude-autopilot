@@ -94,7 +94,7 @@ waits for the notification; never poll.
 | `scripts/check` | Task lane: docs, fmt, clippy and tests of the crates changed since `main`. After every task. |
 | `scripts/check -p <crate>` | The same for named crates. |
 | `scripts/check --all` | Release lane: the whole workspace, docs, `cargo deny`. Before a merge to `main` or a tag. |
-| `scripts/live-check` | A real Claude Code session under the wrapper (your login, a few small turns): compaction and wait end to end; `--warn-at N switch` a real account switch (moves every session: ask). Milestone live checks. |
+| `scripts/live-check` | A real Claude Code session under the wrapper (your login, a few small turns): compaction and wait end to end; `--warn-at N switch` a real account switch, `switch-back` a return up the ranks (both move every session: ask). Milestone live checks. |
 | `scripts/install-check [TAG]` | The README's install steps from a clean shell (`env -i`, scratch HOME), against a release: before announcing one. |
 | `scripts/orient` | Branch, state, handoff, open milestone, backlog: session orientation. |
 | `scripts/map` | Where code lives (above). |

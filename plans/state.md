@@ -14,7 +14,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M6: T7 (the accounts screen) next.
+- M6: T1–T8 done; left: `scripts/check --all`, then the live switch-back run (waits for the user: it moves every session).
 
 ## Next
 
