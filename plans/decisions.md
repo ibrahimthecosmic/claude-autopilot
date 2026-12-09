@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D22**. Newest first. Grep, never read whole:
+**Max: D23**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,21 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D23 · 2026-12-10 · B3 waits for a real dropped command; B1 goes first
+
+**Decision.** No retype of any kind for now: B3 stays open until a real
+wrapper log shows `got no reaction`, and B1 is the next backlog item.
+**Why.** Probes (B3) show Claude Code writes a prompt's transcript entry
+only after its `UserPromptSubmit` hooks return, and a `/compact` entry
+only after compaction ends. At the deadline "absent" therefore also means
+"a hook or a compaction still running", so the transcript never gives the
+positive "not received" D16 requires (I3, I5). No real log has a drop
+yet, so there is no evidence the gap costs anything; B1 is a known gap in
+I1. **Rejected.** Retyping messages only (the same hook lag defeats it);
+a status-line context drop as receipt for `/compact` (changes D16 on no
+evidence). **Source.** User, 2026-12-10: "make the decisions for me";
+the B3 probes.
 
 ## D22 · 2026-12-09 · Poweroff: environment-only opt-in, logind asked by busctl, own slot
 

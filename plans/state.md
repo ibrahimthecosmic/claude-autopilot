@@ -18,8 +18,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 1. At the first real usage limit: check the log for `StopFailure` with `rate_limit` (B2, D19).
 2. B4 when account 4's highest window is above account 2's: `scripts/live-check --warn-at N switch`.
-3. Backlog: B1, B3.
+3. B1 (Ctrl-Z): spec, then code (D23).
+4. B3 waits for a real `got no reaction` in a wrapper log (D23).
 
 ## Waiting on the user
 
-- B3: messages only, `/compact` by the status line, or close it (probe in B3, eb2c532).
+- None.

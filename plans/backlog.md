@@ -60,6 +60,12 @@ but is written only after compaction ends (after the
 looks the same as a lost one: the transcript proves "not received"
 for messages only, never for `/compact`. The file also holds
 undocumented entry types (`data-flow-records`, `api-request-blob`).
+**Probe 2 (interactive and `-p`, a slow `UserPromptSubmit` hook):** the
+prompt's entry is written only after the hook returns, so "absent" at
+the deadline does not prove "not received" for messages either.
+**Waits for** a real `got no reaction` in a wrapper log (D23); then a
+better receipt to probe is the `idle_prompt` notification (fires only
+once the prompt has sat idle, by when a received prompt is written).
 
 ### B4 · The wrapper answering the account-move dialog, live
 
