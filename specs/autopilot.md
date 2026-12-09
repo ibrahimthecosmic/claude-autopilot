@@ -197,8 +197,10 @@ rejected: "poweroff is not available in this version", exit 1).
 > /compact, hands Claude Code your instructions, then types a continue
 > message. To wait for a long process with a small context, add
 > `--then wait` and `--wait-pid <pid>` or `--wait-file <path>`.
-> Poweroff is <allowed | not allowed> in this session. `claude-autopilot
-> status` shows the wrapper's state.
+> Poweroff is not allowed in this session. | Poweroff is allowed in this
+> session: if the user asked for it, run `claude-autopilot request
+> poweroff` once the work is done, and the machine powers off after your
+> last turn. `claude-autopilot status` shows the wrapper's state.
 
 **Status line**: `claude-autopilot statusline` reads its stdin to the end
 (the JSON is the **snapshot**), hands it to a helper copy of itself

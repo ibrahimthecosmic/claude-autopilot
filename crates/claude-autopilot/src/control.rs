@@ -103,7 +103,7 @@ impl Control {
     /// Opens the log, the runtime directory and the control socket. `None`
     /// means plain pass-through: the reason is logged, or printed on stderr
     /// when there is no log to write it to (no log, no action: I3).
-    pub fn start(real: &Path, arg_count: usize) -> Option<Self> {
+    pub fn start(real: &Path, arg_count: usize, allow_poweroff: bool) -> Option<Self> {
         let mut log = match Log::open() {
             Ok(l) => l,
             Err(e) => {
@@ -124,9 +124,16 @@ impl Control {
             real.display()
         ));
         log.line(&format!("cwd {cwd}"));
-        let config = load_config(Path::new(&cwd), &mut log);
+        let mut config = load_config(Path::new(&cwd), &mut log);
         let cswap = config.cswap.clone();
-        log.line("poweroff: not allowed");
+        if allow_poweroff {
+            config.poweroff = true;
+            log.line("poweroff: allowed (--allow-poweroff)");
+        } else if config.poweroff {
+            log.line(&format!("poweroff: allowed ({}=1)", config::POWEROFF_KEY));
+        } else {
+            log.line("poweroff: not allowed");
+        }
         let dir = runtime::dir();
         if let Err(reason) = runtime::ensure(&dir) {
             log.line(&format!(

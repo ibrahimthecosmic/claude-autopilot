@@ -21,7 +21,7 @@ pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
 pub use dialog::{DIALOG_CAP, DOWNS_MAX, QUIET, UPS_MAX};
 pub use failures::{RETRY_DELAYS, retry_message};
 pub use limits::Cswap;
-pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
+pub use notices::{NOTICE_GAP, NOTICE_MAX, agent_guide};
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
     continue_message,

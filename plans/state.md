@@ -13,7 +13,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M5: T1 done (spec settled); next T2.
+- M5: T1–T2 done; next T3 (planner).
 
 ## Next
 

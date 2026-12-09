@@ -110,6 +110,7 @@ fn log_starts_with_the_header_lines() {
         "config QUOTA_WARN_AT=90 (default)".to_owned(),
         "config RESET_MARGIN=5m (default)".to_owned(),
         "config CSWAP=".to_owned(),
+        "config POWEROFF_DELAY=1m (default)".to_owned(),
         "poweroff: not allowed".to_owned(),
         format!("control socket {sock}"),
     ];

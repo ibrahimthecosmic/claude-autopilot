@@ -22,7 +22,7 @@ use std::process::{Command, ExitCode};
 use claude_autopilot_core::launch::{self, Invocation, Launch};
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let lossy: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -41,6 +41,8 @@ fn main() -> ExitCode {
     if how == Launch::Client {
         return ExitCode::from(client::run(&args));
     }
+    // The wrapper's own flag: claude would refuse it.
+    let allow_poweroff = launch::take_allow_poweroff(&mut args);
     let real = match locate::real_claude() {
         Ok(p) => p,
         Err(e) => {
@@ -54,7 +56,7 @@ fn main() -> ExitCode {
             eprintln!("claude-autopilot: cannot run {}: {err}", real.display());
             ExitCode::from(126)
         }
-        Launch::Wrapped => match relay::run(&real, &args) {
+        Launch::Wrapped => match relay::run(&real, &args, allow_poweroff) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("claude-autopilot: {e}");
