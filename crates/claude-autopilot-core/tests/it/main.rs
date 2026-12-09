@@ -2,7 +2,9 @@
 
 mod compaction;
 mod config;
+mod dialog;
 mod launch;
+mod limits;
 mod notices;
 mod planner;
 mod request;

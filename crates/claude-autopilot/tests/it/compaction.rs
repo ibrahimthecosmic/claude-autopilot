@@ -12,10 +12,10 @@ use crate::harness::client;
 use crate::session::Session;
 
 /// Short enough that typing is not held long after the test's own keys.
-const ENV: [(&str, &str); 1] = [("IDLE_GUARD", "1s")];
+pub const ENV: [(&str, &str); 1] = [("IDLE_GUARD", "1s")];
 
 /// Starts a session and ends its first turn, so the wrapper is Idle.
-fn idle_session(name: &str, env: &[(&str, &str)]) -> Session {
+pub fn idle_session(name: &str, env: &[(&str, &str)]) -> Session {
     let mut s = Session::start_with(name, None, env);
     s.hook(
         "SessionStart",
@@ -27,7 +27,7 @@ fn idle_session(name: &str, env: &[(&str, &str)]) -> Session {
 }
 
 /// One turn of Claude's: the prompt submitted, then the stop.
-fn turn(s: &mut Session, prompt: &str) {
+pub fn turn(s: &mut Session, prompt: &str) {
     s.hook(
         "UserPromptSubmit",
         &json!({"session_id": "s1", "prompt": prompt}),
@@ -38,7 +38,7 @@ fn turn(s: &mut Session, prompt: &str) {
     );
 }
 
-fn wait_state(s: &Session, want: &str) {
+pub fn wait_state(s: &Session, want: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while s.state() != want {
         assert!(Instant::now() < deadline, "never {want}: {}", s.status());
@@ -47,7 +47,7 @@ fn wait_state(s: &Session, want: &str) {
 }
 
 /// Sends a compact request from a client in the session; asserts it was accepted.
-fn request(s: &Session, args: &[&str], instructions: &str) {
+pub fn request(s: &Session, args: &[&str], instructions: &str) {
     let mut all = vec!["request", "compact"];
     all.extend_from_slice(args);
     let (out, _) = client(
@@ -61,7 +61,7 @@ fn request(s: &Session, args: &[&str], instructions: &str) {
 /// Plays Claude Code's side of the compaction the wrapper typed: waits for
 /// `/compact`, runs `PreCompact` (whose output must be `instructions`),
 /// then `PostCompact` and `SessionStart(compact)`.
-fn compaction(s: &mut Session, instructions: &str) {
+pub fn compaction(s: &mut Session, instructions: &str) {
     s.w.expect("GOT:/compact");
     s.hook(
         "PreCompact",
@@ -79,12 +79,12 @@ fn compaction(s: &mut Session, instructions: &str) {
 }
 
 /// How often the fake read `line`.
-fn got(s: &Session, line: &str) -> usize {
+pub fn got(s: &Session, line: &str) -> usize {
     s.w.output.matches(&format!("GOT:{line}")).count()
 }
 
 /// Lets the wrapper run past every settle and guard, reading its output.
-fn quiet(s: &mut Session, secs: u64) {
+pub fn quiet(s: &mut Session, secs: u64) {
     let mark = format!("QUIET{secs}");
     std::thread::sleep(Duration::from_secs(secs));
     // A line of the test's own, so the output read covers the quiet time.

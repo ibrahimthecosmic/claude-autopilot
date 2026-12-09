@@ -3,6 +3,7 @@
 mod channel;
 mod compaction;
 mod harness;
+mod limits;
 mod passthrough;
 mod request;
 mod session;

@@ -29,6 +29,7 @@ fn environment_then_file_then_aw_config_then_default() {
             idle_guard: Duration::from_secs(5),
             handoff_at: HandoffAt::Tokens(200_000),
             context_window: 400_000,
+            ..Config::default()
         }
     );
     // aw's IDLE_GUARD is not one of the keys read from it.
@@ -46,7 +47,7 @@ fn environment_then_file_then_aw_config_then_default() {
     );
     let (cfg, log) = read(&Sources::default());
     assert_eq!(cfg, Config::default());
-    assert_eq!(log.len(), 3);
+    assert_eq!(log.len(), 6);
     assert!(log.iter().all(|l| l.ends_with("(default)")), "{log:?}");
 }
 
@@ -103,5 +104,36 @@ fn bad_values_fall_through() {
         log.iter().filter(|l| l.contains("does not parse")).count(),
         3,
         "{log:?}"
+    );
+}
+
+#[test]
+fn limit_keys_are_read_and_bad_ones_fall_through() {
+    let env = env_of(&[
+        ("QUOTA_WARN_AT", "101"),
+        ("RESET_MARGIN", "2m"),
+        ("CSWAP", "/opt/cswap"),
+    ]);
+    let (cfg, log) = read(&Sources {
+        env: Some(&env),
+        user_file: Some("QUOTA_WARN_AT=80\nRESET_MARGIN=soon\n"),
+        // Not keys of the project's file.
+        aw_file: Some("QUOTA_WARN_AT=50\nCSWAP=evil\n"),
+    });
+    assert_eq!(cfg.quota_warn_at, 80);
+    assert_eq!(cfg.reset_margin, Duration::from_mins(2));
+    assert_eq!(cfg.cswap, "/opt/cswap");
+    assert!(
+        log.contains(&"config QUOTA_WARN_AT=80 (config file)".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"config RESET_MARGIN=2m (environment)".to_owned()),
+        "{log:?}"
+    );
+    let d = Config::default();
+    assert_eq!(
+        (d.quota_warn_at, d.reset_margin, d.cswap.as_str()),
+        (90, Duration::from_mins(5), "cswap")
     );
 }

@@ -19,6 +19,59 @@ pub fn compact(unix_secs: i64) -> String {
     format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}Z")
 }
 
+/// Unix seconds of `2026-12-16T01:59:59Z` (fractional seconds and a
+/// `+00:00` offset accepted, other offsets refused): the form cswap writes.
+#[must_use]
+pub fn parse(text: &str) -> Option<i64> {
+    let t = text
+        .strip_suffix('Z')
+        .or_else(|| text.strip_suffix("+00:00"))?;
+    let t = t.split_once('.').map_or(t, |(whole, frac)| {
+        if frac.bytes().all(|b| b.is_ascii_digit()) {
+            whole
+        } else {
+            ""
+        }
+    });
+    let b = t.as_bytes();
+    if b.len() != 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let s = t.get(r)?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, min, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant's `days_from_civil`.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec)
+}
+
+/// `2026-12-16 01:59`: a minute, for text Claude reads.
+#[must_use]
+pub fn minute(unix_secs: i64) -> String {
+    let (y, mo, d, h, mi, _) = civil(unix_secs);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
+}
+
 /// Year, month, day, hour, minute, second of a Unix time, proleptic
 /// Gregorian (Howard Hinnant's `civil_from_days`).
 fn civil(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -58,5 +111,36 @@ mod tests {
         // A leap day.
         assert_eq!(compact(951_782_400), "20000229T000000Z");
         assert_eq!(compact(-1), "19691231T235959Z");
+    }
+
+    #[test]
+    fn parse_reads_what_timestamp_writes() {
+        for t in [0, 951_782_400, 1_765_290_605, 1_797_386_399] {
+            assert_eq!(parse(&compact_iso(t)), Some(t), "{t}");
+        }
+        assert_eq!(
+            parse("2026-12-16T01:59:59.123Z"),
+            parse("2026-12-16T01:59:59Z")
+        );
+        assert_eq!(
+            parse("2026-12-16T01:59:59+00:00"),
+            parse("2026-12-16T01:59:59Z")
+        );
+        for bad in [
+            "",
+            "2026-12-16T01:59:59",
+            "2026-12-16T01:59:59+02:00",
+            "2026-13-16T01:59:59Z",
+            "2026-12-16 01:59:59Z",
+            "2026-12-16T01:59:59.xZ",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        assert_eq!(minute(1_765_290_605), "2025-12-09 14:30");
+    }
+
+    fn compact_iso(t: i64) -> String {
+        let s = timestamp(t, 0);
+        s.replace(".000Z", "Z")
     }
 }

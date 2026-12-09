@@ -107,6 +107,9 @@ fn log_starts_with_the_header_lines() {
         "config IDLE_GUARD=30s (default)".to_owned(),
         "config HANDOFF_AT=350000 (default)".to_owned(),
         "config CONTEXT_WINDOW=1000000 (default)".to_owned(),
+        "config QUOTA_WARN_AT=90 (default)".to_owned(),
+        "config RESET_MARGIN=5m (default)".to_owned(),
+        "config CSWAP=".to_owned(),
         "poweroff: not allowed".to_owned(),
         format!("control socket {sock}"),
     ];

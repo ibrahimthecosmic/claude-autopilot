@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D17**. Newest first. Grep, never read whole:
+**Max: D21**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,89 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D21 · 2026-12-09 · M4 lessons: probe external claims, replay captures, consistent live prompts
+
+**Decision.** Three rules: the `spec` skill requires an Interactions claim
+about an external tool to name its probe and version or be marked
+unverified, with a probe task at milestone open; the `pitfalls` skill
+gains "the screen grid must be checked against a real long capture" and
+"live-check prompts never forbid what a later step asks for". **Why.**
+M4's spec built on "a switch takes effect on the next message", the
+user's observation, never probed; the account-move dialog surfaced only
+in the live run and cost two tasks. The screen model's missing scroll
+region failed no test and showed only in a replay. A contradictory
+prompt failed a live check for a reason not the wrapper's. **Rejected.**
+A rule in `AGENTS.md` (these govern specs and live checks, not every
+task); committing a capture as a test fixture (it holds the user's
+emails). **Source.** User, 2026-12-09, M4 lessons: "Select what you
+recommend".
+
+## D20 · 2026-12-09 · The wrapper answers Claude Code's account-move dialog
+
+**Decision.** After a switch the wrapper made, Claude Code (2.1.340) meets
+the next message with "This session belongs to another account" (Exit
+Claude Code, the default; Change login; Copy to <new> and continue;
+Continue, and don't ask again for <old> → <new>), stored per directed
+pair in `~/.claude.json` `approvedAccountMoves`. The wrapper answers it:
+only right after its own switch, only when the dialog names that switch
+(old → new), it moves the selection to "Continue, and don't ask again"
+and confirms it; on anything it does not match it types nothing more and
+logs a failure (I5). Never Esc (it exits) and never Enter on another
+option. **Why.** Unattended, the dialog would hold the session all night;
+the user chose to have the wrapper answer it. **Rejected.** Pre-approving
+every pair by hand, the wrapper reading `approvedAccountMoves` (an
+undocumented file); switching only between sessions (drops most of M4).
+**Source.** M4 T7 live run (`.tmp/logs/live-switch-latest.log`, the
+pty capture in `$TMPDIR/claude-autopilot-live/pty.out`); user,
+2026-12-09: "Wrapper answers it (Recommended)".
+
+*Probed (M4 T7a, 2026-12-09).* Confirming that option opens a second
+dialog, "Continue this session as <B>?" (Continue; Go Back, selected
+first); after it Claude Code sends the held message itself. Each key
+redraws only changed cells, so the wrapper keeps a screen grid fed all
+output (own code, no terminal-emulator crate: the subset Claude Code's
+renderer uses is small, and a mismatch fails safe). The dialog's "Started
+as" is matched against every account the wrapper saw the session on,
+since after a second switch it may still name the first.
+
+## D19 · 2026-12-09 · The rate-limit probe waits for a real limit
+
+**Decision.** M4 closes without the exit gate's probe that
+`StopFailure(rate_limit)` fires under the wrapper's
+`autoContinueAtUsageLimit: false`; B2 stays open and the first real limit
+hit under the wrapper answers it (its log line `rate limit hit on
+account N`, or its absence followed by Claude Code continuing by
+itself). The live check covers the real switch only (`scripts/live-check
+--warn-at N switch`). **Why.** No account was at its limit, and getting
+one there means burning an account's quota on purpose and leaving it
+unusable until the reset. **Rejected.** Burning account quota with a
+scripted loop; keeping M4 open until a limit hits in normal use.
+**Source.** User, 2026-12-09, at M4's T7: "Defer to the first real limit
+(Recommended)"; "Yes, switch to 1 and back (Recommended)".
+
+## D18 · 2026-12-09 · Limits settled at M4's opening
+
+**Decision.** The current account is read with `cswap status --json
+--offline` at start and again at each account check, inside the switch
+lock; a different account there is a switch the wrapper did not make.
+cswap runs as child processes with time limits (status 10 s, list and
+switch 60 s) and a 1 MiB output cap; any failure is a failure notice and
+no action. The switch lock is a non-blocking `flock` retried every 1 s
+for 2 min. The continue and wake texts do not change after a switch or a
+limit wait; a `--then wait` wake waits for a limit wait to end. Only
+`server_error` and `unknown` are retried as transient; every other
+`StopFailure` value, documented or new, is logged only. A `rate_limit`
+failure while Compacting restarts the limit flow with the same request.
+**Why.** Snapshots carry no account identity, so "figures stop matching"
+cannot be decided; the offline status read is local (no quota polling,
+I4) and exact. A blocking cswap or lock would stall the relay (I6).
+Retrying an error the wrapper does not know could loop on a hard failure
+(I5). **Rejected.** Detecting switches from snapshot figures; an extra
+sentence in the continue message naming the account (Claude can ask
+`status`); treating unknown error values as transient. **Source.** M4
+opening, cswap 0.3.2 probed (task file notes); Claude Code's hooks
+reference for the `StopFailure` values.
 
 ## D17 · 2026-12-09 · Live checks run from a script
 

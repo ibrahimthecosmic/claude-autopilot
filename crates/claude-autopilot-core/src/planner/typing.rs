@@ -82,7 +82,11 @@ impl Planner {
     /// Types the next thing due when every typing rule holds; otherwise arms
     /// a re-check for when the time rules will (I2).
     pub(super) fn try_type(&mut self, now: Duration, out: &mut Vec<Action>) {
-        if self.typing.is_some() || self.awaiting.is_some() || self.state != TurnState::Idle {
+        if self.typing.is_some()
+            || self.awaiting.is_some()
+            || self.state != TurnState::Idle
+            || self.limits_hold()
+        {
             return;
         }
         let what = if let Some(m) = &self.next_message {
@@ -157,6 +161,17 @@ impl Planner {
             what: t.what,
             until,
         });
+    }
+
+    /// A key answered the account-move dialog: the typed message's
+    /// reaction deadline starts again.
+    pub(super) fn extend_reaction(&mut self, now: Duration, out: &mut Vec<Action>) {
+        if let Some(a) = &mut self.awaiting
+            && matches!(a.what, What::Message(_))
+        {
+            a.until = now + MESSAGE_REACTION;
+            out.push(Action::SetTimer(Timer::Reaction, a.until));
+        }
     }
 
     /// A typed command that got no reaction in time: logged, noticed,
@@ -280,6 +295,7 @@ impl Planner {
         });
         self.context_step = None;
         self.clear_notice(super::notices::Kind::Context, "compacted", out);
+        self.clear_notice(super::notices::Kind::Quota, "compacted", out);
         // The status line's next `prompt_id` is the `/compact`'s own,
         // reported after the compaction ends: no turn, so it counts as a
         // first one.
@@ -292,6 +308,9 @@ impl Planner {
                 }
                 Then::Wait => self.arm_wait(req, now, out),
             }
+            // Holds what was just queued until it is done (D4: compact on
+            // the old account, then switch).
+            self.account_check("after the compaction", now, out);
         }
         if c.auto && c.from == TurnState::Busy {
             self.go(TurnState::Busy, why, out);

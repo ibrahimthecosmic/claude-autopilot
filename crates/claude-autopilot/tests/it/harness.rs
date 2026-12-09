@@ -122,6 +122,11 @@ pub fn start_with(
         .env_remove("HANDOFF_AT")
         .env_remove("CONTEXT_WINDOW")
         .env_remove("IDLE_GUARD")
+        .env_remove("QUOTA_WARN_AT")
+        .env_remove("RESET_MARGIN")
+        // cswap is per user: a test that ran the real one could switch the
+        // user's own sessions to another account.
+        .env("CSWAP", dir.join("no-cswap"))
         .current_dir(&dir)
         .envs(env.iter().copied())
         .stdin(Stdio::from(slave.try_clone().expect("dup")))

@@ -31,6 +31,8 @@ pub const AGENT_GUIDE: &str = "This session runs under claude-autopilot, which t
 pub(super) enum Kind {
     /// The context passed `HANDOFF_AT`.
     Context,
+    /// A usage window passed `QUOTA_WARN_AT`.
+    Quota,
     /// Something the wrapper did failed.
     Failure,
 }
@@ -56,7 +58,7 @@ impl Notice {
 
     fn cap(&self) -> u8 {
         match self.kind {
-            Kind::Context => NOTICE_MAX,
+            Kind::Context | Kind::Quota => NOTICE_MAX,
             // A failure asks for nothing: once is enough.
             Kind::Failure => 1,
         }

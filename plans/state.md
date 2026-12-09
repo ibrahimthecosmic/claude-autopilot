@@ -6,8 +6,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- M3 done 2026-12-09 (requests, typing, compaction, notices, waits, agentic-workflow integration; live-checked). M2, M1 done; v0.1.0 released (M1 only).
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D17. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4), B3 (transcript check before a retype).
+- M4 done 2026-12-09 (usage limits, account switching, the account-move dialog; live switch checked). M3, M2, M1 done; v0.1.0 released (M1 only).
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D21. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (transcript check before a retype), B4 (the dialog answer live, at M5).
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight
@@ -16,8 +16,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. Open M4 (usage limits, account switching): `milestone` skill.
+1. M5 (poweroff, install, release): open it with the `milestone` skill.
+2. At the first real usage limit: check the log for `StopFailure` with `rate_limit` (B2, D19).
 
 ## Waiting on the user
 
-- None. `main` has one unpushed commit (836f4e1, M3 lessons): it goes out with M4's first push (user).
+- B4 at M5: a live switch to an unapproved pair needs the user to approve the target account.

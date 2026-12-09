@@ -4,14 +4,23 @@
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
 //! Typing and the compaction flow live in `typing`, notices in `notices`,
-//! waits in `waits`.
+//! waits in `waits`, usage limits in `limits`, the account-move dialog in
+//! `dialog`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
+mod check;
+mod dialog;
+mod failures;
+mod limits;
 mod notices;
 mod typing;
 mod waits;
 
+pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
+pub use dialog::{DIALOG_CAP, DOWNS_MAX, QUIET, UPS_MAX};
+pub use failures::{RETRY_DELAYS, retry_message};
+pub use limits::Cswap;
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
@@ -81,6 +90,14 @@ pub enum Timer {
     CompactCap,
     /// Read the wall clock: the wrapper answers with [`Input::Wall`].
     Wall,
+    /// Try the switch lock again.
+    Lock,
+    /// Retry a turn that failed on a transient error.
+    Retry,
+    /// Session output has been quiet long enough: read the screen.
+    Screen,
+    /// The account-move dialog has been showing too long.
+    Dialog,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -113,6 +130,16 @@ pub enum Input {
     PidExited(i32),
     /// A watched path appeared.
     FileAppeared(String),
+    /// A cswap command finished: its stdout, or why it failed (an exit
+    /// status, a kill, too much output).
+    Cswap(Cswap, Result<String, String>),
+    /// The answer to [`Action::Lock`]: whether the switch lock was taken.
+    Locked(bool),
+    /// The session wrote to the terminal; sent only while
+    /// [`Planner::reads_screen`].
+    Output,
+    /// The screen's rows: the answer to [`Action::ReadScreen`].
+    Screen(Vec<String>),
 }
 
 /// What the planner asks the wrapper to do.
@@ -130,6 +157,15 @@ pub enum Action {
     Watch(Watch),
     /// Stop every watch.
     Unwatch,
+    /// Run a cswap command; its result comes back as [`Input::Cswap`].
+    Cswap(Cswap),
+    /// Try to take the per-user switch lock without blocking; the answer
+    /// comes back as [`Input::Locked`].
+    Lock,
+    /// Release the switch lock.
+    Unlock,
+    /// Read the screen; its rows come back as [`Input::Screen`].
+    ReadScreen,
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -170,6 +206,9 @@ pub struct Planner {
     notices: Vec<notices::Notice>,
     context_step: Option<u64>,
     wait: Option<waits::Wait>,
+    limits: limits::Limits,
+    retry: failures::Retry,
+    dialog: Option<dialog::Armed>,
 }
 
 impl Default for Planner {
@@ -218,6 +257,9 @@ impl Planner {
             notices: Vec::new(),
             context_step: None,
             wait: None,
+            limits: limits::Limits::default(),
+            retry: failures::Retry::default(),
+            dialog: None,
         }
     }
 
@@ -263,6 +305,7 @@ impl Planner {
             Input::Snapshot(s) => self.on_snapshot(s, now, &mut out),
             Input::Key(k) => {
                 self.last_key_at = Some(now);
+                self.disarm_dialog("a key from the user", &mut out);
                 match k {
                     Key::Interrupt if self.state == TurnState::Busy => {
                         self.settle(now, "interrupt key", &mut out);
@@ -300,6 +343,14 @@ impl Planner {
             Input::Wall(wall) => self.on_wall(wall, now, &mut out),
             Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
             Input::FileAppeared(path) => self.on_file(&path, &mut out),
+            Input::Cswap(cmd, result) => self.on_cswap(cmd, result, now, &mut out),
+            Input::Locked(taken) => self.on_locked(taken, now, &mut out),
+            Input::Timer(Timer::Lock) => self.on_lock_timer(&mut out),
+            Input::Timer(Timer::Retry) => self.on_retry_timer(now, &mut out),
+            Input::Output => self.on_output(now, &mut out),
+            Input::Timer(Timer::Screen) => self.on_screen_timer(&mut out),
+            Input::Timer(Timer::Dialog) => self.on_dialog_timer(now, &mut out),
+            Input::Screen(rows) => self.on_screen(&rows, now, &mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -308,7 +359,9 @@ impl Planner {
     /// The state for `status`: unknown is `null`.
     #[must_use]
     pub fn status_json(&self) -> Value {
-        let state = if self.state == TurnState::Idle && self.wait.is_some() {
+        let state = if self.state == TurnState::Idle
+            && (self.wait.is_some() || self.limit_wait_until().is_some())
+        {
             "Waiting".to_owned()
         } else {
             self.state.to_string()
@@ -316,11 +369,13 @@ impl Planner {
         json!({
             "state": state,
             "session_id": self.session_id,
+            "account": self.limits.account,
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
             "request": self.pending.as_ref().map(Compact::summary),
             "wait": self.wait_summary(),
+            "limit_wait": self.limit_wait_until(),
             "notices": self.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         })
     }
@@ -335,6 +390,9 @@ impl Planner {
                     gone.push(old.summary());
                 }
                 if let Some(w) = self.disarm_wait(out) {
+                    gone.push(w);
+                }
+                if let Some(w) = self.cancel_limit_wait() {
                     gone.push(w);
                 }
                 if gone.is_empty() {
@@ -369,6 +427,7 @@ impl Planner {
         }
         out.push(Action::Log(format!("request accepted: {}", c.summary())));
         self.clear_notice(notices::Kind::Context, "the compact request arrived", out);
+        self.clear_notice(notices::Kind::Quota, "the compact request arrived", out);
         let mut msg = String::new();
         if let Some(old) = self.pending.replace(c) {
             out.push(Action::Log(format!("request replaced: {}", old.summary())));
@@ -426,6 +485,7 @@ impl Planner {
         match &h.kind {
             HookKind::UserPromptSubmit { prompt, .. } => {
                 self.line_dirty = false;
+                self.disarm_dialog("a message was submitted", out);
                 self.on_prompt(prompt, out);
             }
             HookKind::SessionStart {
@@ -467,13 +527,19 @@ impl Planner {
                         "turn ended with work in flight: {background_tasks} background tasks, {session_crons} session crons"
                     )));
                 }
+                self.limits_turn_ended(true, out);
+                self.turn_completed_retry();
                 if self.block_stop(*stop_hook_active, now, out) {
                     self.busy(now, "Stop blocked with a notice", out);
                 } else {
                     self.settle(now, "Stop", out);
                 }
             }
-            HookKind::StopFailure { .. } => self.settle(now, "StopFailure", out),
+            HookKind::StopFailure { error } => {
+                self.limits_turn_ended(false, out);
+                self.on_failure(error, now, out);
+                self.settle(now, "StopFailure", out);
+            }
             HookKind::Notification { notification_type } if notification_type == "idle_prompt" => {
                 self.settle(now, "idle_prompt", out);
             }
@@ -501,6 +567,9 @@ impl Planner {
             } => {
                 let why = format!("{} ends the compaction", h.kind.name());
                 self.end_compaction(&why, now, out);
+            }
+            HookKind::StopFailure { error } if error == "rate_limit" => {
+                self.rate_limit_while_compacting(now, out);
             }
             HookKind::StopFailure { error } => {
                 self.fail_compaction(&format!("StopFailure {error}"), out);
@@ -530,6 +599,7 @@ impl Planner {
         self.compaction = None;
         self.notices.clear();
         self.context_step = None;
+        self.retry = failures::Retry::default();
         if gone.is_empty() {
             "nothing pending to drop".into()
         } else {
@@ -572,6 +642,7 @@ impl Planner {
             }
         }
         self.check_context(&s, out);
+        self.check_quota(&s, out);
         self.snapshot = Some(s);
     }
 

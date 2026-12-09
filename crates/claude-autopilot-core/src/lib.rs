@@ -5,6 +5,7 @@
 //! Spec: specs/autopilot.md "Design".
 
 pub mod config;
+pub mod cswap;
 pub mod field;
 pub mod hook;
 pub mod keys;
@@ -12,6 +13,7 @@ pub mod launch;
 pub mod planner;
 pub mod protocol;
 pub mod request;
+pub mod screen;
 pub mod settings;
 pub mod snapshot;
 pub mod status;
