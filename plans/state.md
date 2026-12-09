@@ -20,4 +20,4 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Waiting on the user
 
-- Push of `main` (M3 merged locally) and of agentic-workflow's a356a9d.
+- None. `main` has one unpushed commit (836f4e1, M3 lessons): it goes out with M4's first push (user).
