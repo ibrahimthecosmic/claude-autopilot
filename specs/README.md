@@ -12,7 +12,7 @@ skill. Template: `specs/TEMPLATE.md`.
 
 | Spec | Covers | Milestone | Status |
 | ---- | ------ | --------- | ------ |
-| [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Draft |
+| [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Accepted |
 
 Statuses: Draft → Accepted (reviewed, questions resolved; code may start) →
 Implemented (shipped; *Built:* notes record deviations) → Superseded (names
@@ -27,17 +27,19 @@ Every spec is written against these; specs and commits cite them by number.
   signal and the exit status pass through; non-interactive invocations
   exec the real binary directly.
 - **I2 — Never types over a person.** Nothing is typed into the session
-  while Claude's turn runs, or within `IDLE_GUARD` of a user keystroke.
-- **I3 — Once, and logged first.** Each request and notice acts at most
-  once; every typed input and external action (account switch, poweroff)
-  is written to the log before it happens.
+  while Claude's turn runs or may still be running (Busy, Settling), or
+  within `IDLE_GUARD` of a user key.
+- **I3 — Once, and logged first.** Each request acts at most once (a
+  notice may be re-delivered, capped, until it is acted on); every typed
+  input and external action (account switch, poweroff) is written to the
+  log before it happens, and none happens if the log cannot be written.
 - **I4 — No quota polling.** Usage figures come from the status line;
   `cswap list` runs only to choose an account (at most once per account
   decision).
 - **I5 — Fail safe.** Unknown state, missing data, a timeout or a failed
   command leads to doing nothing and logging it, never to a guess that
-  types. Poweroff happens only on an explicit request, after the turn
-  ended and `POWEROFF_DELAY` passed with no activity.
+  types. Poweroff happens only when allowed at launch and requested, after
+  the turn ended and `POWEROFF_DELAY` passed with no activity.
 - **I6 — Light.** An idle wrapper blocks on events: no periodic wake-ups
   except pending deadlines, no CPU, RSS under 5 MB.
 

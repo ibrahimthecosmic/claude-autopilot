@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D8**. Newest first. Grep, never read whole:
+**Max: D10**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,35 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D10 · 2026-12-09 · Spec review: what changed and why
+
+**Decision.** From the adversarial review of `specs/autopilot.md` (40
+findings): `Stop` leads to a 3 s Settling state, not Idle (parallel Stop
+hooks and the wrapper's own block can continue the turn); events with
+`agent_id` never change state or receive notices; Busy also ends on
+`idle_prompt` and on Esc/Ctrl-C; a dirty input line is cleared before
+typing; no blind retries (only when the transcript proves non-delivery);
+one pending request slot; a `--then wait` wake is not cancelled by other
+turns; waits use a pidfd passed at request time and a 12 h default
+timeout; Compacting times out after 10 min; auto compaction gets the
+pending or fallback instructions; limit handling is bounded (6 switches an
+hour, 3 cycles) and serialized by a per-user lock; Claude Code's own
+auto-continue at the limit is off in the wrapper's settings. **Why.** Each
+was a concrete sequence that typed into a running turn, missed a wake-up
+or looped all night. **Rejected.** Keeping `Stop` = Idle with retries on
+timeout (the review showed both type twice). **Source.** M1 T1 review,
+2026-12-09; findings not adopted: none dropped, some (Ctrl-Z) moved to B1.
+
+## D9 · 2026-12-09 · Poweroff needs an opt-in at launch
+
+**Decision.** `request poweroff` is refused unless the session was started
+with `--allow-poweroff` or `CLAUDE_AUTOPILOT_POWEROFF=1`. **Why.** Text
+Claude reads overnight (a page, a file, an issue) could lead it to ask for
+a poweroff the user never wanted; the user decides at launch, Claude only
+decides when. **Rejected.** Trusting Claude's request alone; allowing it
+when the user's own keystrokes contained "poweroff" (magic, easy to trip).
+**Source.** User, 2026-12-09, choosing "Opt-in at launch" when asked.
 
 ## D8 · 2026-12-09 · CI is one minimal job on pushes to main
 

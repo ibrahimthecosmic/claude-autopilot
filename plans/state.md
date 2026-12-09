@@ -6,8 +6,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- Milestone: M1 (pass-through wrapper and probes), `plans/milestones/M1-passthrough.md`. Branch: `main` (small repo, no branch yet; open `m1-passthrough` with the first code task).
-- Design: `specs/autopilot.md` (Draft; review before Accepted is M1 T1). Decisions D1–D6.
+- Milestone: M1 (pass-through wrapper and probes), `plans/milestones/M1-passthrough.md`, branch `m1-passthrough` (not pushed). T1–T4 done: spec reviewed and Accepted, pty pass-through with 13 tests.
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D10. Backlog: B1 (Ctrl-Z).
 - Repository on GitHub, private: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`.
 
 ## In flight
@@ -16,7 +16,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M1 T1: adversarial review of `specs/autopilot.md`, then Accepted.
+1. M1 T5/T6: probes in a live Claude Code session (scratch project): typed `/compact` submission, line-clear key, `--settings` hook merging and status line override, sandbox socket access. Each result → a D-entry; spec updated where a probe disagrees.
+2. M1 T7: live check of the wrapper in a real terminal (the user runs it).
 
 ## Waiting on the user
 
