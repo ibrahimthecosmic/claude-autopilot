@@ -1,7 +1,7 @@
 //! The screen: a grid of the session's terminal cells, fed every output byte, so text drawn by cell diffs can be read back.
 //!
 //! Only what a full-screen renderer such as Claude Code's uses is modelled:
-//! characters, cursor moves and erases. Colours, modes and every other
+//! characters, cursor moves, erases and scrolling in a region. Colours, modes and every other
 //! sequence are parsed and skipped, so a byte stream never desynchronises
 //! the parser; a sequence it does not model can only leave stale cells,
 //! and a reader of the grid must fail safe on text it does not expect.
@@ -40,6 +40,9 @@ pub struct Screen {
     /// May equal `cols`: the next character wraps first.
     col: usize,
     saved: (usize, usize),
+    /// The scroll region, first and last row inclusive.
+    top: usize,
+    bottom: usize,
     parse: Parse,
 }
 
@@ -55,6 +58,8 @@ impl Screen {
             row: 0,
             col: 0,
             saved: (0, 0),
+            top: 0,
+            bottom: rows - 1,
             parse: Parse::Ground,
         }
     }
@@ -69,6 +74,7 @@ impl Screen {
         }
         next.row = self.row.min(next.rows - 1);
         next.col = self.col.min(next.cols - 1);
+        // A resize resets the scroll region, as terminals do.
         next.parse = std::mem::replace(&mut self.parse, Parse::Ground);
         *self = next;
     }
@@ -258,9 +264,23 @@ impl Screen {
                 self.blank(self.row, col, (col + n).min(self.cols));
             }
             b'r' => {
-                // Scroll regions are not modelled; setting one homes the cursor.
+                let top = arg(0).max(1) - 1;
+                let bottom = if arg(1) == 0 { last_row } else { arg(1) - 1 };
+                if top < bottom && bottom <= last_row {
+                    (self.top, self.bottom) = (top, bottom);
+                } else if params.is_empty() {
+                    (self.top, self.bottom) = (0, last_row);
+                }
                 self.row = 0;
                 self.col = 0;
+            }
+            b'S' => self.scroll_up(self.top, n),
+            b'T' => self.scroll_down(self.top, n),
+            b'L' if (self.top..=self.bottom).contains(&self.row) => {
+                self.scroll_down(self.row, n);
+            }
+            b'M' if (self.top..=self.bottom).contains(&self.row) => {
+                self.scroll_up(self.row, n);
             }
             _ => {}
         }
@@ -272,21 +292,35 @@ impl Screen {
     }
 
     fn line_feed(&mut self) {
-        if self.row + 1 == self.rows {
-            self.cells.drain(..self.cols);
-            self.cells.resize(self.rows * self.cols, ' ');
-        } else {
+        if self.row == self.bottom {
+            self.scroll_up(self.top, 1);
+        } else if self.row + 1 < self.rows {
             self.row += 1;
         }
     }
 
     fn reverse_index(&mut self) {
-        if self.row == 0 {
-            self.cells.truncate((self.rows - 1) * self.cols);
-            self.cells.splice(0..0, std::iter::repeat_n(' ', self.cols));
-        } else {
+        if self.row == self.top {
+            self.scroll_down(self.top, 1);
+        } else if self.row > 0 {
             self.row -= 1;
         }
+    }
+
+    /// Rows `from..=bottom` move up `n`; blank rows come in at the bottom.
+    fn scroll_up(&mut self, from: usize, n: usize) {
+        let (start, end) = (from * self.cols, (self.bottom + 1) * self.cols);
+        let n = (n * self.cols).min(end - start);
+        self.cells[start..end].rotate_left(n);
+        self.cells[end - n..end].fill(' ');
+    }
+
+    /// Rows `from..=bottom` move down `n`; blank rows come in at `from`.
+    fn scroll_down(&mut self, from: usize, n: usize) {
+        let (start, end) = (from * self.cols, (self.bottom + 1) * self.cols);
+        let n = (n * self.cols).min(end - start);
+        self.cells[start..end].rotate_right(n);
+        self.cells[start..start + n].fill(' ');
     }
 
     fn print(&mut self, c: char) {
@@ -407,6 +441,21 @@ mod tests {
         assert_eq!(s.text(), ["abcd", "efgh"]);
         s.feed(b"i");
         assert_eq!(s.text(), ["efgh", "i"]);
+    }
+
+    #[test]
+    fn a_scroll_region_scrolls_only_its_rows() {
+        // As Claude Code scrolls its transcript above a fixed footer.
+        let mut s = Screen::new(5, 10);
+        s.feed(b"head\r\none\r\ntwo\r\nthree\r\nfoot");
+        s.feed(b"\x1b[2;4r\x1b[1S\x1b[r\x1b[4;1Hfour");
+        assert_eq!(s.text(), ["head", "two", "three", "four", "foot"]);
+        s.feed(b"\x1b[2;4r\x1b[4;1H\nfive\x1b[2;1H\x1bMzero\x1b[r");
+        assert_eq!(s.text(), ["head", "zero", "three", "four", "foot"]);
+        s.feed(b"\x1b[2;4r\x1b[3;1H\x1b[1L\x1b[r");
+        assert_eq!(s.text(), ["head", "zero", "", "three", "foot"]);
+        s.feed(b"\x1b[2;4r\x1b[2;1H\x1b[2M\x1b[r");
+        assert_eq!(s.text(), ["head", "three", "", "", "foot"]);
     }
 
     #[test]

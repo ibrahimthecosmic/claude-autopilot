@@ -495,9 +495,10 @@ and Up (`ESC [ A`) move it.
   models what a full-screen renderer uses: printable characters (wide
   ones take two cells), CR, LF, BS, TAB, cursor moves (`CUP`, `HVP`,
   `CHA`, `VPA`, `CUU`, `CUD`, `CUF`, `CUB`, `CNL`, `CPL`), erases (`EL`,
-  `ED`, `ECH`), save and restore cursor, the alternate screen (cleared on
-  entry and exit), index and reverse index; every other sequence is
-  skipped.
+  `ED`, `ECH`), scrolling within the scroll region (`DECSTBM`, `SU`,
+  `SD`, `IL`, `DL`, and index and reverse index at its edges), save and
+  restore cursor, the alternate screen (cleared on entry and exit); every
+  other sequence is skipped.
 - **Armed** from a switch the wrapper made until the next
   `UserPromptSubmit`, a user key, a failure, or 60 s after the dialog was
   first seen. Unarmed, the screen is never read (I1): a dialog after the
@@ -766,7 +767,7 @@ Tests are named when the milestone that builds them opens.
   `cswap_failing_gives_a_failure_notice`. The account-move dialog: the
   screen grid, `crates/claude-autopilot-core/src/screen.rs`
   `a_diffed_redraw_keeps_unchanged_cells`, `wide_characters_take_two_cells`,
-  `the_alternate_screen_is_cleared`; the planner,
+  `the_alternate_screen_is_cleared`, `a_scroll_region_scrolls_only_its_rows`; the planner,
   `crates/claude-autopilot-core/tests/it/dialog.rs`
   `both_dialogs_are_answered_after_the_wrappers_switch`,
   `a_dialog_naming_other_accounts_is_a_failure_and_no_key`,

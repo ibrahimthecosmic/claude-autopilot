@@ -219,7 +219,7 @@ if "switch" in phases:
     ev(f"current account: {start_account}")
     try:
         with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
-            f.write("Task: append a line DELTA to notes.txt, then reply DONE. Nothing else.\n")
+            f.write("Task (the user asks for it): append a line DELTA to notes.txt, then reply DONE. Nothing else.\n")
         with open(f"{PROJ}/.tmp/compact.md", "w") as f:
             f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
         # A first turn, so the status line reports this account's figures.
@@ -231,7 +231,7 @@ if "switch" in phases:
         ev(f"figures before: five_hour {before['five_hour']['used_percentage']}%, "
            f"seven_day {before['seven_day']['used_percentage']}%")
         say("Run exactly this shell command and then end your turn with the one-word reply WAITING "
-            "(do not touch notes.txt): claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
+            "(do nothing else yet: the task comes after the compaction): claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
         compacts += 1
         until(lambda: typed("/compact") >= compacts, 240, "/compact typed")
         until(lambda: "switched from account" in wlog(), 240, "the wrapper switched accounts")
