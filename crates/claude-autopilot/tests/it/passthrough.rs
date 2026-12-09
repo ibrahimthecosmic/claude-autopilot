@@ -1,0 +1,94 @@
+//! Pass-through (I1): the session sees a terminal, its arguments, its size and resizes; keys reach it; its exit status comes back.
+
+use std::process::Command;
+
+use rustix::process::Signal;
+
+use crate::harness::{fake_claude, set_size, start};
+
+#[test]
+fn session_gets_args_a_controlling_terminal_and_the_size() {
+    let fake = fake_claude("args");
+    let mut w = start(&fake, &["--model", "opus", "fix the bug"], 33, 101);
+    w.expect("READY");
+    assert!(
+        w.output.contains("ARGS:--model opus fix the bug"),
+        "{}",
+        w.output
+    );
+    assert!(w.output.contains("TTY:yes"), "{}", w.output);
+    assert!(w.output.contains("CTTY:yes"), "{}", w.output);
+    assert!(w.output.contains("SIZE:33 101"), "{}", w.output);
+    assert!(w.output.contains("NESTED:1"), "{}", w.output);
+    w.send(b"exit\r");
+    w.expect("GOT:exit");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
+
+#[test]
+fn keys_reach_the_session_in_raw_mode() {
+    let fake = fake_claude("keys");
+    let mut w = start(&fake, &[], 24, 80);
+    w.expect("READY");
+    w.send(b"hello world\r");
+    w.expect("GOT:hello world");
+    w.send(b"exit\r");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
+
+#[test]
+fn resize_reaches_the_session() {
+    let fake = fake_claude("resize");
+    let mut w = start(&fake, &[], 24, 80);
+    w.expect("READY");
+    set_size(&w.master, 50, 132);
+    // The test's pty is not the wrapper's controlling terminal, so the
+    // kernel sends no SIGWINCH: send it as a terminal emulator would.
+    w.signal(Signal::WINCH);
+    w.expect("WINCH:50 132");
+    w.send(b"exit\r");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
+
+#[test]
+fn sigterm_is_forwarded_and_reported_as_128_plus_signal() {
+    let fake = fake_claude("term");
+    let mut w = start(&fake, &[], 24, 80);
+    w.expect("READY");
+    w.signal(Signal::TERM);
+    assert_eq!(w.exit_code().expect("wait"), 128 + 15);
+}
+
+#[test]
+fn not_a_terminal_execs_the_real_claude_directly() {
+    let fake = fake_claude("direct");
+    let out = Command::new(env!("CARGO_BIN_EXE_claude-autopilot"))
+        .arg("-p")
+        .arg("hi")
+        .env("CLAUDE_AUTOPILOT_CLAUDE", &fake)
+        .env_remove("CLAUDE_AUTOPILOT_ACTIVE")
+        .output()
+        .expect("runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("ARGS:-p hi"), "{text}");
+    assert!(text.contains("TTY:no"), "{text}");
+    // Exec'd, not wrapped: no marker, and the fake's own EOF status.
+    assert!(text.contains("NESTED:\n"), "{text}");
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn ctrl_z_leaves_the_session_running() {
+    // The session leads its own session and its parent (the wrapper) is in
+    // another, so Linux treats its process group as orphaned and ignores the
+    // terminal's SIGTSTP: Ctrl-Z does nothing, as under tmux. It must not
+    // hang or kill anything either. Full suspend support: backlog B1.
+    let fake = fake_claude("suspend");
+    let mut w = start(&fake, &[], 24, 80);
+    w.expect("READY");
+    w.send(b"\x1a");
+    w.send(b"after\r");
+    w.expect("GOT:after");
+    w.send(b"exit\r");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
