@@ -94,6 +94,7 @@ waits for the notification; never poll.
 | `scripts/check` | Task lane: docs, fmt, clippy and tests of the crates changed since `main`. After every task. |
 | `scripts/check -p <crate>` | The same for named crates. |
 | `scripts/check --all` | Release lane: the whole workspace, docs, `cargo deny`. Before a merge to `main` or a tag. |
+| `scripts/live-check` | A real Claude Code session under the wrapper (your login, a few small turns): compaction and wait end to end. Milestone live checks. |
 | `scripts/orient` | Branch, state, handoff, open milestone, backlog: session orientation. |
 | `scripts/map` | Where code lives (above). |
 | `scripts/clean` | Old logs and handoffs; `--target` also runs `cargo clean`. |

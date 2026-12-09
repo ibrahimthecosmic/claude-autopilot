@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D16**. Newest first. Grep, never read whole:
+**Max: D17**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,21 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D17 · 2026-12-09 · Live checks run from a script
+
+**Decision.** Milestone live checks run `scripts/live-check`, which
+drives a real Claude Code session in a pty and checks what the wrapper
+typed; timing-dependent behaviour gets a live run before its milestone
+closes (`pitfalls` skill). **Why.** The M3 live check found a bug no test
+could: the fake claude's event order is our guess, and Claude Code
+reports the `/compact`'s `prompt_id` later than we assumed. A script
+makes the run cheap to repeat (six minutes, a few Haiku turns) and
+carries its traps (the trust dialog's "No, exit" default, D11) so they
+are paid once. **Rejected.** A hand-run session each milestone (slow,
+each run repeats the same startup mistakes); modelling more of Claude
+Code in the fake (still a guess). **Source.** User, 2026-12-09, M3
+lessons: "go ahead" on the recommended script and pitfall entry.
 
 ## D16 · 2026-12-09 · No retype; request paths from the CLI's cwd
 

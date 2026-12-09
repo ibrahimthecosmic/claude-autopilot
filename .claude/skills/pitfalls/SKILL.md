@@ -17,6 +17,8 @@ Check this table before reading code to debug.
 | Signature (what you see) | Cause | Fix |
 | ------------------------ | ----- | --- |
 | The fake claude prints a line with its start missing (`GOT:xit` for `exit`), now and then | bash `read -t` timed out mid-line and the partial bytes were dropped | Keep `part` on a timeout (status > 128) and prepend it to the next read |
+| `state Settling -> Busy (new prompt_id)` in the log right after a compaction, and the next typing a minute late | Claude Code's status line reports the `/compact`'s own `prompt_id` after `PostCompact`; the fake never did | The first `prompt_id` after a compaction is no turn (fixed); for anything else timing-dependent, see the entry on the fake's limits |
+| `Claude Code didn't start because this folder isn't trusted.` from a scripted session | Enter on the trust dialog chose its default, "No, exit" (D11) | Down, then Enter; `scripts/live-check` does it |
 | New log files under `~/.local/state/claude-autopilot`, or a test that passes here and fails elsewhere | a test ran the wrapper or a client with the user's real XDG or Claude Code settings directories | Start it through the harness (`start`, `start_with`, `client`), which isolates them |
 
 ## Traps
@@ -46,6 +48,20 @@ the entry to a pointer.
 - Example: `crates/claude-autopilot/tests/it/harness.rs` `FAKE`.
 - ⚠ A blocking `read` fixes the loss but the trap never runs, so the
   resize test fails.
+
+## The fake claude's event order is a guess: check timing live [1]
+
+- Mechanism: the fake claude and the e2e tests run hooks and status line
+  reports in the order we believe Claude Code uses. Where Claude Code
+  differs (a late status line report, an extra event around `/compact`)
+  every test still passes and the real session misbehaves.
+- Guard: a change that depends on the order or timing of Claude Code's
+  events (around `/compact`, `SessionStart`, the status line, `Stop`)
+  gets a `scripts/live-check` run before its milestone closes, and a
+  finding becomes a unit test of the planner with the real order.
+- Example: the `/compact` `prompt_id` (`planner/typing.rs`
+  `end_compaction`, test `the_compacts_own_prompt_id_is_no_turn`); found
+  only by the M3 live check.
 
 ## Tests never touch the user's directories [1]
 

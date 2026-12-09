@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Live check: drives a real Claude Code session under the wrapper and checks what it typed.
+
+  scripts/live-check [--model haiku] [--dir DIR] [phase ...]
+
+Phases (default: all, in this order):
+  compact   Claude writes a handoff and asks for a compaction; the wrapper
+            types /compact, then the continue message; Claude resumes from
+            the handoff.
+  wait      Claude asks for a compaction with --then wait --wait-pid; nothing
+            is typed while the process runs; its exit wakes Claude once.
+
+Builds the release binary first and puts it first on PATH, so the session's
+`claude-autopilot` is this tree's. Uses your real Claude Code login: each run
+costs a few small turns of the chosen model. The project is a scratch git
+repository in DIR (default $TMPDIR/claude-autopilot-live), outside this
+repository so its CLAUDE.md and hooks do not load; a fixed path means
+Claude Code's folder trust is asked once. The wrapper's log goes to
+DIR/state; DIR/events.txt and DIR/pty.out keep the run. Exit 0 when every
+check passed.
+"""
+import argparse, fcntl, json, os, pty, re, select, shutil, signal, socket, struct
+import subprocess, sys, termios, threading, time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+ap.add_argument("--model", default="haiku")
+ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "claude-autopilot-live"))
+ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait (default: both)")
+args = ap.parse_args()
+phases = args.phases or ["compact", "wait"]
+if set(phases) - {"compact", "wait"}:
+    ap.error(f"unknown phase: {', '.join(sorted(set(phases) - {'compact', 'wait'}))}")
+
+BASE = args.dir
+PROJ, STATE = f"{BASE}/proj", f"{BASE}/state"
+shutil.rmtree(BASE, ignore_errors=True)
+os.makedirs(f"{PROJ}/.tmp")
+subprocess.run(["git", "init", "-q", PROJ], check=True)
+OUT = open(f"{BASE}/pty.out", "wb")
+EV = open(f"{BASE}/events.txt", "w")
+T0 = time.time()
+failed = []
+
+
+def ev(msg):
+    line = f"[{time.time() - T0:7.1f}s] {msg}"
+    print(line, flush=True)
+    EV.write(line + "\n")
+    EV.flush()
+
+
+def check(ok, what):
+    ev(("ok: " if ok else "FAILED: ") + what)
+    if not ok:
+        failed.append(what)
+    return ok
+
+
+if subprocess.run(["cargo", "build", "-q", "--release", "-p", "claude-autopilot"], cwd=REPO).returncode:
+    sys.exit("release build failed")
+
+# The session must be a fresh one: none of this process's Claude Code or
+# wrapper variables, and the wrapper's settings at their defaults.
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith(("CLAUDE_AUTOPILOT", "CLAUDECODE", "CLAUDE_CODE"))
+       and k not in ("IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW")}
+env["PATH"] = f"{REPO}/target/release:" + env["PATH"]
+env["XDG_STATE_HOME"] = STATE
+env.setdefault("TERM", "xterm-256color")
+
+buf = bytearray()
+lock = threading.Lock()
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(PROJ)
+    os.execve(f"{REPO}/target/release/claude-autopilot",
+              ["claude", "--model", args.model, "--allowedTools", "Bash", "Read", "Write", "Edit"], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+
+
+def reader():
+    # Drained all the time, or Claude Code blocks on a full pty.
+    while True:
+        try:
+            if select.select([fd], [], [], 0.5)[0]:
+                d = os.read(fd, 65536)
+                if not d:
+                    return
+                OUT.write(d)
+                OUT.flush()
+                with lock:
+                    buf.extend(d)
+        except OSError:
+            return
+
+
+threading.Thread(target=reader, daemon=True).start()
+
+
+def screen():
+    with lock:
+        return re.sub(rb"\x1b\[[0-9;?<>]*[A-Za-z]", b"", bytes(buf)).decode("utf-8", "replace")
+
+
+def wlog():
+    d = f"{STATE}/claude-autopilot"
+    fs = sorted(os.listdir(d)) if os.path.isdir(d) else []
+    return open(f"{d}/{fs[-1]}").read() if fs else ""
+
+
+def status():
+    m = re.search(r"control socket (\S+)", wlog())
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(3)
+        s.connect(m.group(1))
+        s.sendall(b'{"request":"status"}\n')
+        r = s.makefile().readline()
+        s.close()
+        return json.loads(r)["status"]
+    except Exception as e:  # noqa: BLE001 - any failure is "no status yet"
+        return {"state": f"?{e}"}
+
+
+def until(pred, secs, what):
+    end = time.time() + secs
+    while time.time() < end:
+        if pred():
+            return check(True, what)
+        time.sleep(1)
+    return check(False, what + f" (within {secs} s)")
+
+
+def say(msg):
+    os.write(fd, msg.encode())
+    time.sleep(0.7)
+    os.write(fd, b"\r")
+    ev(f"typed prompt: {msg[:80]}")
+
+
+def notes():
+    try:
+        return open(f"{PROJ}/notes.txt").read()
+    except OSError:
+        return ""
+
+
+def typed(prefix):
+    return wlog().count(f'typing "{prefix}')
+
+
+# Start. A new folder's trust dialog defaults to "No, exit" (D11): choose Yes.
+until(lambda: "trust" in screen().lower() or "adopted" in wlog(), 60, "startup screen")
+if "trust" in screen().lower() and "adopted" not in wlog():
+    time.sleep(1)
+    os.write(fd, b"\x1b[B")
+    time.sleep(0.5)
+    os.write(fd, b"\r")
+    ev("trust dialog: chose Yes")
+until(lambda: "adopted" in wlog(), 60, "session adopted")
+time.sleep(5)
+compacts = 0
+
+if "compact" in phases:
+    say("Do exactly these steps with tools, nothing else: 1) Write notes.txt containing the line ALPHA. "
+        "2) Write .tmp/handoff.md containing: 'Task: append a line BETA to notes.txt, then reply DONE. Nothing else.' "
+        "3) Write .tmp/compact.md containing: 'Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.' "
+        "4) Run the shell command: claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md "
+        "5) End your turn immediately with a one-word reply: WAITING. Do not append BETA yourself.")
+    compacts += 1
+    until(lambda: wlog().count("request accepted") >= compacts, 180, "compact request accepted")
+    check("BETA" not in notes(), "nothing done before the compaction")
+    until(lambda: typed("/compact") >= compacts, 180, "/compact typed")
+    until(lambda: typed("Autopilot: compaction done") >= 1, 120, "continue message typed")
+    until(lambda: "BETA" in notes(), 240, "Claude resumed from the handoff")
+    until(lambda: status().get("state") == "Idle", 120, "Idle again")
+    time.sleep(40)  # past the settle period and IDLE_GUARD: a second continue would show by now
+    check(typed("Autopilot: compaction done") == 1, "continue typed once")
+
+if "wait" in phases:
+    sleeper = subprocess.Popen(["sleep", "900"])
+    with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
+        f.write("Task: append a line GAMMA to notes.txt, then reply DONE. Nothing else.\n")
+    if not os.path.exists(f"{PROJ}/.tmp/compact.md"):
+        with open(f"{PROJ}/.tmp/compact.md", "w") as f:
+            f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
+    say("Run exactly this shell command and then end your turn with the one-word reply WAITING "
+        f"(do not touch notes.txt): claude-autopilot request compact --then wait --wait-pid {sleeper.pid} "
+        "--file .tmp/compact.md --handoff .tmp/handoff.md")
+    compacts += 1
+    until(lambda: wlog().count("request accepted") >= compacts, 180, "wait request accepted")
+    until(lambda: status().get("state") == "Waiting", 300, "Waiting after the compaction")
+    time.sleep(45)
+    check("GAMMA" not in notes() and typed("Autopilot: pid") == 0, "nothing typed while the process runs")
+    sleeper.kill()
+    sleeper.wait()
+    ev(f"killed sleep {sleeper.pid}")
+    until(lambda: "GAMMA" in notes(), 240, "woken by the exit; Claude resumed")
+    until(lambda: status().get("state") == "Idle", 120, "Idle again")
+    time.sleep(40)
+    check(typed("Autopilot: pid") == 1, "wake typed once")
+
+check(typed("/compact") == compacts, f"/compact typed {compacts} time(s)")
+os.write(fd, b"/exit")
+time.sleep(0.7)
+os.write(fd, b"\r")
+end = time.time() + 30
+while time.time() < end:
+    if os.waitpid(pid, os.WNOHANG)[0]:
+        break
+    time.sleep(1)
+else:
+    os.kill(pid, signal.SIGTERM)
+    ev("wrapper did not exit on /exit: terminated")
+ev(f"log: {STATE}/claude-autopilot; run: {BASE}/events.txt")
+ev("PASSED" if not failed else f"FAILED: {len(failed)} check(s): " + "; ".join(failed))
+sys.exit(1 if failed else 0)
