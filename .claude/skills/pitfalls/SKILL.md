@@ -1,6 +1,6 @@
 ---
 name: pitfalls
-description: Pre-flight checklist of this project's recurring traps and failure signatures — mistakes made more than once that fail silently or cost hours. Read BEFORE writing code in an area listed below, and when a failure matches a signature in the table. (Owned by the project: extend the description with the areas as entries are added, e.g. "Read BEFORE writing a migration, a retry loop, …".)
+description: Pre-flight checklist of this project's recurring traps and failure signatures — mistakes made more than once that fail silently or cost hours. Read BEFORE writing or changing an integration test, the fake claude in the test harness, or anything that runs the wrapper or a client in a test, and when a failure matches a signature in the table.
 ---
 
 # Pitfalls
@@ -16,6 +16,8 @@ Check this table before reading code to debug.
 
 | Signature (what you see) | Cause | Fix |
 | ------------------------ | ----- | --- |
+| The fake claude prints a line with its start missing (`GOT:xit` for `exit`), now and then | bash `read -t` timed out mid-line and the partial bytes were dropped | Keep `part` on a timeout (status > 128) and prepend it to the next read |
+| New log files under `~/.local/state/claude-autopilot`, or a test that passes here and fails elsewhere | a test ran the wrapper or a client with the user's real XDG or Claude Code settings directories | Start it through the harness (`start`, `start_with`, `client`), which isolates them |
 
 ## Traps
 
@@ -31,3 +33,32 @@ Check this table before reading code to debug.
 When an entry can become a lint, a test or a hook, make it one and shorten
 the entry to a pointer.
 -->
+
+## The fake claude must keep partial input across `read -t` timeouts [1]
+
+- Mechanism: bash runs a trap (the fake's `SIGWINCH` report) only between
+  commands, so the fake reads in 0.1 s slices. A slice that times out
+  mid-line leaves the bytes read so far in the variable; overwriting it on
+  the next read loses the line's start. It shows only under load, as a
+  flaky test.
+- Guard: on a timeout, append `part` to a saved prefix; on a full line,
+  use prefix + part and clear the prefix.
+- Example: `crates/claude-autopilot/tests/it/harness.rs` `FAKE`.
+- ⚠ A blocking `read` fixes the loss but the trap never runs, so the
+  resize test fails.
+
+## Tests never touch the user's directories [1]
+
+- Mechanism: the wrapper writes its log under `XDG_STATE_HOME` (else
+  `~/.local/state`), its socket and settings file under `XDG_RUNTIME_DIR`,
+  and reads Claude Code's settings from the cwd's `.claude/` and
+  `CLAUDE_CONFIG_DIR` (else `~/.claude`). A test that inherits them writes
+  into the user's machine and reads the user's own status line, and still
+  passes.
+- Guard: run the binary only through the harness: `start`/`start_with`
+  set a per-test `run/`, `state/` and `config/` and the cwd; `client`
+  removes the session variables. A new directory or variable the wrapper
+  reads gets isolated in the harness in the same commit.
+- Example: `crates/claude-autopilot/tests/it/harness.rs` `start_with`; a
+  first M2 run left five logs in the real state directory.
+
