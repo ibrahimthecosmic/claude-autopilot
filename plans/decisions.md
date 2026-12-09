@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D19**. Newest first. Grep, never read whole:
+**Max: D20**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,25 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D20 · 2026-12-09 · The wrapper answers Claude Code's account-move dialog
+
+**Decision.** After a switch the wrapper made, Claude Code (2.1.340) meets
+the next message with "This session belongs to another account" (Exit
+Claude Code, the default; Change login; Copy to <new> and continue;
+Continue, and don't ask again for <old> → <new>), stored per directed
+pair in `~/.claude.json` `approvedAccountMoves`. The wrapper answers it:
+only right after its own switch, only when the dialog names that switch
+(old → new), it moves the selection to "Continue, and don't ask again"
+and confirms it; on anything it does not match it types nothing more and
+logs a failure (I5). Never Esc (it exits) and never Enter on another
+option. **Why.** Unattended, the dialog would hold the session all night;
+the user chose to have the wrapper answer it. **Rejected.** Pre-approving
+every pair by hand, the wrapper reading `approvedAccountMoves` (an
+undocumented file); switching only between sessions (drops most of M4).
+**Source.** M4 T7 live run (`.tmp/logs/live-switch-latest.log`, the
+pty capture in `$TMPDIR/claude-autopilot-live/pty.out`); user,
+2026-12-09: "Wrapper answers it (Recommended)".
 
 ## D19 · 2026-12-09 · The rate-limit probe waits for a real limit
 
