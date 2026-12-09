@@ -18,6 +18,9 @@ claude-autopilot-core = { path = "crates/claude-autopilot-core" }
 rustix = { version = "1.1", default-features = false, features = ["std", "pty", "termios", "process", "event", "fs", "stdio"] }
 # Signal delivery to the event loop through a self-pipe (safe API).
 signal-hook = { version = "0.4", default-features = false }
+# JSON for the control protocol, hook and status line input and the
+# --settings file: through `Value` only, no derive (no proc macros).
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"                 # one audited exception: the pty spawn (D7)

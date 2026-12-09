@@ -122,7 +122,9 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
 - **Wrapped**: the wrapper adds one `--settings <file>` (in the runtime
   directory) holding its hooks, its status line, `autoContinueAtUsageLimit:
   false` (the wrapper, not Claude Code, handles limits; see "Limits") and
-  the runtime directory in the sandbox's allowed Unix sockets. If the user
+  the runtime directory in the sandbox's allowed Unix sockets
+  (`sandbox.network.allowUnixSockets`; documented for macOS, so whether
+  Linux honours it is the M2 probe). If the user
   passed `--settings` (a path or inline JSON), the wrapper merges its keys
   into a copy (theirs win, except the keys above).
 - **Terminal**: the user's terminal goes to raw mode for the session and
@@ -149,7 +151,7 @@ and never change the turn state or receive a notice.
 
 | Event | Tells the wrapper | Prints |
 | ----- | ----------------- | ------ |
-| `SessionStart` startup, resume, clear, compact | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
+| `SessionStart` startup, resume, clear, compact, fork | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
 | `UserPromptSubmit` | turn started | pending notices, as `additionalContext` |
 | `PreToolUse`, `PostToolUse` | turn running | `PostToolUse`: pending notices, as `additionalContext` |
 | `Stop` | turn may have ended; `stop_hook_active`, `background_tasks`, `session_crons` | when a notice is pending and `stop_hook_active` is false: `{"decision":"block","reason":<notice>}` |
@@ -178,8 +180,12 @@ runs through the shell Claude Code uses for a `statusLine` command (M2
 probe, recorded as a D-entry), with the inherited cwd and environment, and
 with a parent-death signal so it never outlives the status line process.
 The user's
-`statusLine` (command, `padding`, `refreshInterval`) is resolved at start
-from the settings Claude Code would use (local project, project, user);
+`statusLine` (command and its other keys: `padding`, `refreshInterval`,
+`hideVimModeIndicator`) is resolved at start from the settings Claude Code
+would use, highest first: the user's own `--settings`, local project,
+project, user (files under the launch cwd's `.claude/` and `~/.claude/`).
+A managed `statusLine` outranks the wrapper's: then no snapshot ever
+arrives, which the wrapper logs once after the first turn;
 its command goes to the session in `CLAUDE_AUTOPILOT_STATUSLINE`, the other
 keys into the wrapper's `statusLine`. None → nothing printed.
 
@@ -198,11 +204,14 @@ The planner's view of the session, from events only:
 - **Starting**: until the first `SessionStart`. Nothing is typed (a new
   folder's trust dialog comes first, its default is "No, exit": D11).
 - **Busy**: on `UserPromptSubmit`, `PreToolUse`/`PostToolUse` without
-  `agent_id`, or a snapshot whose `prompt_id` differs from the last.
+  `agent_id`, or a snapshot whose `prompt_id` is known and differs from
+  the last known one (a first `prompt_id` does not count: a resumed
+  session can show its old one).
 - **Settling**: on `Stop` the wrapper did not block, on `StopFailure`, on
   `Notification(idle_prompt)`, or on an Esc / Ctrl-C keystroke from the
-  user while Busy. Any Busy event returns to Busy. After 3 s with no event:
-  **Idle**. A `Stop` the wrapper blocked keeps Busy.
+  user while Busy. Any Busy event returns to Busy. After 3 s with no hook
+  event: **Idle** (snapshots do not count: a `refreshInterval` would
+  otherwise keep it Settling). A `Stop` the wrapper blocked keeps Busy.
 - **Compacting**: from the moment the wrapper types `/compact` (or a
   `PreCompact` arrives) until `PostCompact` or `SessionStart(compact)`,
   whichever comes first (the other is ignored); at most 10 min, then a
@@ -452,8 +461,12 @@ lines, shell-style comments). Environment wins.
 - Sandboxed Bash cannot reach the socket → `request` exits 3 with the
   reason; the allowlist entry in the wrapper's settings is meant to
   prevent it (M2 probe).
-- `/clear` (`SessionStart` source `clear`) → pending request, waits and
-  notices dropped (logged); the new session id is adopted.
+- The session id is adopted from the first `SessionStart`, and again from
+  any `SessionStart` with source `clear`, `resume` or `fork` (a new
+  conversation in the same process): pending request, waits and notices
+  are dropped (logged). A later `SessionStart(startup)` with another id,
+  and every other event or snapshot of another id, is dropped (logged once
+  per id). Hook events before the first `SessionStart` are dropped.
 - Session exits while anything is pending → nothing is typed; poweroff
   dropped; logged.
 - No snapshot yet → no quota decisions; a limit failure still triggers the
