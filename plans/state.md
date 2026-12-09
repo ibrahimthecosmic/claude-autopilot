@@ -13,12 +13,13 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M3 T8 (agentic-workflow integration); handoff in `.tmp/handoff.md` (T7 since done).
+- M3 T9 (live check with the user); handoff in `.tmp/handoff.md` (T7, T8 since done).
 
 ## Next
 
-1. M3 T8, then the tasks in order.
+1. M3 T9, then close M3.
 
 ## Waiting on the user
 
-- None.
+- Go-ahead to commit the T8 change in ~/Projects/agentic-workflow (uncommitted there).
+- T9 live check (runs with the user).
