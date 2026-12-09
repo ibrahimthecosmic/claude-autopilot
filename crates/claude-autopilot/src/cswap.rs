@@ -1,9 +1,9 @@
-//! cswap as child processes of the loop, and the per-user switch lock.
+//! Child processes of the loop (cswap, and `busctl` and `systemctl` for poweroff), and the per-user switch lock.
 //!
 //! A child's stdout and its pidfd are polled with the rest, so a slow
 //! cswap (`list` fetches every account's usage) never stalls the relay
 //! (I6). The lock is a non-blocking `flock`: the planner retries it.
-//! Spec: specs/autopilot.md "Limits"
+//! Spec: specs/autopilot.md "Limits", "Poweroff", "Processes and channels"
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -17,22 +17,71 @@ use claude_autopilot_core::planner::Cswap;
 use rustix::fs::{FlockOperation, OFlags};
 use rustix::process::{Pid, PidfdFlags};
 
-/// The most a cswap command may print.
+/// The most a child may print.
 pub const MAX_OUTPUT: usize = 1 << 20;
 
-/// How long a cswap command may run.
-#[must_use]
-pub fn time_limit(cmd: Cswap) -> Duration {
-    match cmd {
-        // Offline: it reads a local file.
-        Cswap::Status => Duration::from_secs(10),
-        Cswap::List | Cswap::Switch(_) => Duration::from_mins(1),
+/// What a child is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    /// A cswap command.
+    Cswap(Cswap),
+    /// logind's `CanPowerOff`, through `busctl`.
+    Logind,
+    /// `systemctl poweroff`.
+    PowerOff,
+}
+
+/// `busctl`'s arguments for logind's `CanPowerOff`.
+const CAN_POWER_OFF: [&str; 5] = [
+    "call",
+    "org.freedesktop.login1",
+    "/org/freedesktop/login1",
+    "org.freedesktop.login1.Manager",
+    "CanPowerOff",
+];
+
+impl Job {
+    /// The program and its arguments; `cswap` is the configured binary.
+    #[must_use]
+    pub fn command(self, cswap: &str) -> (String, Vec<String>) {
+        let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect();
+        match self {
+            Job::Cswap(c) => (cswap.to_owned(), c.args()),
+            Job::Logind => ("busctl".to_owned(), own(&CAN_POWER_OFF)),
+            Job::PowerOff => ("systemctl".to_owned(), own(&["poweroff"])),
+        }
+    }
+
+    /// Its name in log lines and failures.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Job::Cswap(c) => format!("cswap {}", c.args()[0]),
+            Job::Logind => "busctl".to_owned(),
+            Job::PowerOff => "systemctl poweroff".to_owned(),
+        }
+    }
+
+    /// How long it may run.
+    #[must_use]
+    pub fn time_limit(self) -> Duration {
+        match self {
+            // Offline: it reads a local file.
+            Job::Cswap(Cswap::Status) => Duration::from_secs(10),
+            Job::Cswap(Cswap::List | Cswap::Switch(_)) => Duration::from_mins(1),
+            // The `request poweroff` reply waits for it, within the
+            // client's 3 s deadline.
+            Job::Logind => Duration::from_secs(2),
+            Job::PowerOff => Duration::from_secs(30),
+        }
     }
 }
 
-/// A running cswap command.
+/// A running child.
 pub struct Running {
-    cmd: Cswap,
+    job: Job,
+    /// The command as logged: the program and its first argument.
+    name: String,
     child: Child,
     stdout: Option<ChildStdout>,
     pidfd: Option<OwnedFd>,
@@ -42,16 +91,19 @@ pub struct Running {
 }
 
 /// What a finished command gives the planner.
-pub type Done = (Cswap, Result<String, String>);
+pub type Done = (Job, Result<String, String>);
 
 impl Running {
-    /// Starts `bin` with `cmd`'s arguments; it must finish by `now + limit`.
+    /// Starts `job` (`cswap` names the cswap binary); it must finish by
+    /// `now + limit`.
     ///
     /// # Errors
     /// Why it did not start, for the planner's failure.
-    pub fn start(bin: &str, cmd: Cswap, now: Duration, limit: Duration) -> Result<Self, String> {
-        let mut child = Command::new(bin)
-            .args(cmd.args())
+    pub fn start(job: Job, cswap: &str, now: Duration, limit: Duration) -> Result<Self, String> {
+        let (bin, args) = job.command(cswap);
+        let name = job.name();
+        let mut child = Command::new(&bin)
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -64,7 +116,8 @@ impl Running {
         let pidfd = pid.map(|p| rustix::process::pidfd_open(p, PidfdFlags::empty()));
         match (set, pidfd) {
             (Ok(()), Some(Ok(pidfd))) => Ok(Running {
-                cmd,
+                job,
+                name,
                 child,
                 stdout: Some(stdout),
                 pidfd: Some(pidfd),
@@ -113,24 +166,20 @@ impl Running {
                 Ok(Some(status)) => {
                     self.pidfd = None;
                     if !status.success() {
-                        let why = format!("cswap {} exited with {status}", self.cmd.args()[0]);
+                        let why = format!("{} exited with {status}", self.name);
                         return Some(self.fail(why));
                     }
                 }
                 Ok(None) => {}
-                Err(e) => return Some(self.fail(format!("cannot wait for cswap: {e}"))),
+                Err(e) => return Some(self.fail(format!("cannot wait for {}: {e}", self.name))),
             }
         }
         if self.stdout.is_none() && self.pidfd.is_none() {
             let text = String::from_utf8_lossy(&self.out).into_owned();
-            return Some((self.cmd, Ok(text)));
+            return Some((self.job, Ok(text)));
         }
         if now >= self.deadline {
-            let why = format!(
-                "cswap {} ran over {} s: killed",
-                self.cmd.args()[0],
-                self.limit.as_secs()
-            );
+            let why = format!("{} ran over {} s: killed", self.name, self.limit.as_secs());
             return Some(self.fail(why));
         }
         None
@@ -149,12 +198,12 @@ impl Running {
                 Ok(n) => {
                     self.out.extend_from_slice(&buf[..n]);
                     if self.out.len() > MAX_OUTPUT {
-                        return Some(format!("cswap printed over {MAX_OUTPUT} bytes"));
+                        return Some(format!("{} printed over {MAX_OUTPUT} bytes", self.name));
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return None,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Some(format!("cannot read cswap's output: {e}")),
+                Err(e) => return Some(format!("cannot read the output of {}: {e}", self.name)),
             }
         }
     }
@@ -164,7 +213,7 @@ impl Running {
         let _ = self.child.wait();
         self.stdout = None;
         self.pidfd = None;
-        (self.cmd, Err(why))
+        (self.job, Err(why))
     }
 }
 
@@ -228,7 +277,7 @@ mod tests {
 
     fn run(bin: &str, limit: Duration) -> Done {
         let start = Duration::from_secs(1000);
-        let mut r = Running::start(bin, Cswap::Status, start, limit).expect("starts");
+        let mut r = Running::start(Job::Cswap(Cswap::Status), bin, start, limit).expect("starts");
         let mut now = start;
         loop {
             let borrowed = r.poll_fds();
@@ -264,7 +313,7 @@ mod tests {
     fn output_and_exit_status() {
         let ok = script("ok", r#"echo "{\"args\":\"$*\"}""#);
         let (cmd, r) = run(ok.to_str().expect("utf-8"), Duration::from_secs(5));
-        assert_eq!(cmd, Cswap::Status);
+        assert_eq!(cmd, Job::Cswap(Cswap::Status));
         assert_eq!(r, Ok("{\"args\":\"status --json --offline\"}\n".to_owned()));
         let bad = script("bad", "echo partial; exit 3");
         let (_, r) = run(bad.to_str().expect("utf-8"), Duration::from_secs(5));
@@ -273,8 +322,8 @@ mod tests {
             "{r:?}"
         );
         let missing = Running::start(
+            Job::Cswap(Cswap::List),
             "/nonexistent/cswap",
-            Cswap::List,
             Duration::ZERO,
             Duration::from_secs(1),
         );

@@ -30,6 +30,12 @@ pub struct Config {
     pub reset_margin: Duration,
     /// `CSWAP`: the cswap binary.
     pub cswap: String,
+    /// `POWEROFF_DELAY`: the countdown from Idle to the poweroff.
+    pub poweroff_delay: Duration,
+    /// Whether poweroff requests may be accepted: `CLAUDE_AUTOPILOT_POWEROFF=1`
+    /// in the environment (never the file: the opt-in is per launch, D22),
+    /// or `--allow-poweroff`, which the binary adds.
+    pub poweroff: bool,
 }
 
 impl Default for Config {
@@ -41,6 +47,8 @@ impl Default for Config {
             quota_warn_at: 90,
             reset_margin: Duration::from_mins(5),
             cswap: "cswap".to_owned(),
+            poweroff_delay: Duration::from_mins(1),
+            poweroff: false,
         }
     }
 }
@@ -60,14 +68,17 @@ impl HandoffAt {
 }
 
 /// The keys the wrapper reads, by name.
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "IDLE_GUARD",
     "HANDOFF_AT",
     "CONTEXT_WINDOW",
     "QUOTA_WARN_AT",
     "RESET_MARGIN",
     "CSWAP",
+    "POWEROFF_DELAY",
 ];
+/// The poweroff opt-in: read from the environment only.
+pub const POWEROFF_KEY: &str = "CLAUDE_AUTOPILOT_POWEROFF";
 /// The keys read from a project's `.claude/aw/config`.
 const AW_KEYS: [&str; 2] = ["HANDOFF_AT", "CONTEXT_WINDOW"];
 
@@ -117,6 +128,18 @@ pub fn read(src: &Sources<'_>) -> (Config, Vec<String>) {
             ));
         }
         log.push(format!("config {key}={} ({from})", show(&cfg, key)));
+    }
+    if lookup(&user, POWEROFF_KEY).is_some() {
+        log.push(format!(
+            "config {POWEROFF_KEY} in the config file: ignored, the opt-in is per launch"
+        ));
+    }
+    match src.env.and_then(|env| env(POWEROFF_KEY)) {
+        Some(v) if v == "1" => cfg.poweroff = true,
+        Some(v) if !v.is_empty() => log.push(format!(
+            "config {POWEROFF_KEY}={v:?} from environment does not parse: ignored"
+        )),
+        _ => {}
     }
     (cfg, log)
 }
@@ -188,6 +211,9 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> bool {
         "CSWAP" => (!value.is_empty())
             .then(|| value.clone_into(&mut cfg.cswap))
             .is_some(),
+        "POWEROFF_DELAY" => crate::request::duration(value)
+            .map(|d| cfg.poweroff_delay = d)
+            .is_some(),
         _ => false,
     }
 }
@@ -204,6 +230,7 @@ fn show(cfg: &Config, key: &str) -> String {
         "QUOTA_WARN_AT" => cfg.quota_warn_at.to_string(),
         "RESET_MARGIN" => crate::request::duration_text(cfg.reset_margin),
         "CSWAP" => cfg.cswap.clone(),
+        "POWEROFF_DELAY" => crate::request::duration_text(cfg.poweroff_delay),
         _ => String::new(),
     }
 }

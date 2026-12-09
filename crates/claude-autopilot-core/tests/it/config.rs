@@ -47,7 +47,7 @@ fn environment_then_file_then_aw_config_then_default() {
     );
     let (cfg, log) = read(&Sources::default());
     assert_eq!(cfg, Config::default());
-    assert_eq!(log.len(), 6);
+    assert_eq!(log.len(), 7);
     assert!(log.iter().all(|l| l.ends_with("(default)")), "{log:?}");
 }
 
@@ -136,4 +136,36 @@ fn limit_keys_are_read_and_bad_ones_fall_through() {
         (d.quota_warn_at, d.reset_margin, d.cswap.as_str()),
         (90, Duration::from_mins(5), "cswap")
     );
+}
+
+#[test]
+fn poweroff_opt_in_comes_from_the_environment_only() {
+    // The file cannot allow poweroff; it can set the delay.
+    let user = "CLAUDE_AUTOPILOT_POWEROFF=1\nPOWEROFF_DELAY=5m\n";
+    let (cfg, log) = read(&Sources {
+        user_file: Some(user),
+        ..Sources::default()
+    });
+    assert!(!cfg.poweroff);
+    assert_eq!(cfg.poweroff_delay, Duration::from_mins(5));
+    assert!(
+        log.iter()
+            .any(|l| l.contains("CLAUDE_AUTOPILOT_POWEROFF in the config file: ignored")),
+        "{log:?}"
+    );
+    let env = env_of(&[("CLAUDE_AUTOPILOT_POWEROFF", "1")]);
+    let (cfg, _) = read(&Sources {
+        env: Some(&env),
+        ..Sources::default()
+    });
+    assert!(cfg.poweroff);
+    assert_eq!(cfg.poweroff_delay, Duration::from_mins(1));
+    // Anything but 1 is not an opt-in, and is logged.
+    let env = env_of(&[("CLAUDE_AUTOPILOT_POWEROFF", "yes")]);
+    let (cfg, log) = read(&Sources {
+        env: Some(&env),
+        ..Sources::default()
+    });
+    assert!(!cfg.poweroff);
+    assert!(log.iter().any(|l| l.contains("does not parse")), "{log:?}");
 }

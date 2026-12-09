@@ -115,7 +115,7 @@ fn a_dead_pid_is_rejected_at_request_time() {
 }
 
 #[test]
-fn poweroff_is_not_available_yet() {
+fn request_poweroff_without_the_opt_in_exits_1() {
     let fake = fake_claude("request-poweroff");
     let mut w = start(&fake, &[], 24, 80);
     let sock = w.sock();
@@ -126,7 +126,7 @@ fn poweroff_is_not_available_yet() {
     );
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(
-        text(&out.stderr).contains("poweroff is not available in this version"),
+        text(&out.stderr).contains("poweroff is not allowed in this session"),
         "{out:?}"
     );
     w.send(b"exit\r");

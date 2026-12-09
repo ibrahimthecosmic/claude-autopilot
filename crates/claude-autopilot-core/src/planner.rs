@@ -5,7 +5,7 @@
 //! wrapper arms and feeds back as [`Input::Timer`].
 //! Typing and the compaction flow live in `typing`, notices in `notices`,
 //! waits in `waits`, usage limits in `limits`, the account-move dialog in
-//! `dialog`.
+//! `dialog`, poweroff in `poweroff`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
@@ -14,6 +14,7 @@ mod dialog;
 mod failures;
 mod limits;
 mod notices;
+mod poweroff;
 mod typing;
 mod waits;
 
@@ -21,7 +22,8 @@ pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
 pub use dialog::{DIALOG_CAP, DOWNS_MAX, QUIET, UPS_MAX};
 pub use failures::{RETRY_DELAYS, retry_message};
 pub use limits::Cswap;
-pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
+pub use notices::{NOTICE_GAP, NOTICE_MAX, agent_guide};
+pub use poweroff::can_power_off;
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
     continue_message,
@@ -98,6 +100,8 @@ pub enum Timer {
     Screen,
     /// The account-move dialog has been showing too long.
     Dialog,
+    /// The poweroff countdown ends.
+    Poweroff,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -140,6 +144,11 @@ pub enum Input {
     Output,
     /// The screen's rows: the answer to [`Action::ReadScreen`].
     Screen(Vec<String>),
+    /// logind's `CanPowerOff`: `busctl`'s stdout, or why there is none
+    /// (the answer to [`Action::AskLogind`]).
+    Logind(Result<String, String>),
+    /// `systemctl poweroff` finished: the answer to [`Action::PowerOff`].
+    PoweredOff(Result<(), String>),
 }
 
 /// What the planner asks the wrapper to do.
@@ -166,6 +175,17 @@ pub enum Action {
     Unlock,
     /// Read the screen; its rows come back as [`Input::Screen`].
     ReadScreen,
+    /// Keep the message being handled open: its reply comes later, as
+    /// [`Action::Answer`] (at most one held at a time).
+    Hold,
+    /// Reply to the held message.
+    Answer(Reply),
+    /// Ask logind whether it allows a poweroff; the answer comes back as
+    /// [`Input::Logind`].
+    AskLogind,
+    /// Run `systemctl poweroff`; the result comes back as
+    /// [`Input::PoweredOff`].
+    PowerOff,
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -209,6 +229,7 @@ pub struct Planner {
     limits: limits::Limits,
     retry: failures::Retry,
     dialog: Option<dialog::Armed>,
+    poweroff: poweroff::Poweroff,
 }
 
 impl Default for Planner {
@@ -260,6 +281,7 @@ impl Planner {
             limits: limits::Limits::default(),
             retry: failures::Retry::default(),
             dialog: None,
+            poweroff: poweroff::Poweroff::None,
         }
     }
 
@@ -306,6 +328,7 @@ impl Planner {
             Input::Key(k) => {
                 self.last_key_at = Some(now);
                 self.disarm_dialog("a key from the user", &mut out);
+                self.poweroff_key(&mut out);
                 match k {
                     Key::Interrupt if self.state == TurnState::Busy => {
                         self.settle(now, "interrupt key", &mut out);
@@ -351,8 +374,12 @@ impl Planner {
             Input::Timer(Timer::Screen) => self.on_screen_timer(&mut out),
             Input::Timer(Timer::Dialog) => self.on_dialog_timer(now, &mut out),
             Input::Screen(rows) => self.on_screen(&rows, now, &mut out),
+            Input::Timer(Timer::Poweroff) => self.on_poweroff_timer(now, &mut out),
+            Input::Logind(result) => self.on_logind(&result, now, &mut out),
+            Input::PoweredOff(result) => self.on_powered_off(result, &mut out),
         }
         self.try_type(now, &mut out);
+        self.poweroff_tick(now, &mut out);
         out
     }
 
@@ -360,7 +387,9 @@ impl Planner {
     #[must_use]
     pub fn status_json(&self) -> Value {
         let state = if self.state == TurnState::Idle
-            && (self.wait.is_some() || self.limit_wait_until().is_some())
+            && (self.wait.is_some()
+                || self.limit_wait_until().is_some()
+                || self.poweroff_counting())
         {
             "Waiting".to_owned()
         } else {
@@ -395,6 +424,9 @@ impl Planner {
                 if let Some(w) = self.cancel_limit_wait() {
                     gone.push(w);
                 }
+                if let Some(p) = self.drop_poweroff(out) {
+                    gone.push(p);
+                }
                 if gone.is_empty() {
                     out.push(Action::Log("cancel with nothing pending".into()));
                     Reply::Accepted("nothing to cancel".into())
@@ -404,12 +436,8 @@ impl Planner {
                     Reply::Accepted(format!("cancelled {what}"))
                 }
             }
-            Request::Poweroff => {
-                out.push(Action::Log(
-                    "poweroff request rejected: not available".into(),
-                ));
-                Reply::Error("poweroff is not available in this version".into())
-            }
+            // Replies itself: the reply may wait for logind.
+            Request::Poweroff => return self.on_poweroff_request(out),
         };
         out.push(Action::Reply(reply));
     }
@@ -594,6 +622,9 @@ impl Planner {
         if let Some(w) = self.disarm_wait(out) {
             gone.push(w);
         }
+        if let Some(p) = self.drop_poweroff(out) {
+            gone.push(p);
+        }
         self.typing = None;
         self.awaiting = None;
         self.compaction = None;
@@ -687,6 +718,9 @@ impl Planner {
     fn go(&mut self, to: TurnState, why: &str, out: &mut Vec<Action>) {
         out.push(Action::Log(format!("state {} -> {to} ({why})", self.state)));
         self.state = to;
+        if to == TurnState::Idle {
+            self.poweroff_idle();
+        }
     }
 }
 

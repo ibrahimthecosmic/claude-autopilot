@@ -32,8 +32,9 @@ const SIGNALS: [i32; 5] = [
 ];
 
 /// Runs `program` under a pty until it exits; returns the exit status to
-/// report: its code, or 128 + the signal that killed it.
-pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
+/// report: its code, or 128 + the signal that killed it. `allow_poweroff`:
+/// the session was started with `--allow-poweroff`.
+pub fn run(program: &Path, args: &[OsString], allow_poweroff: bool) -> io::Result<u8> {
     let mut pipes = Vec::with_capacity(SIGNALS.len());
     for sig in SIGNALS {
         let (rx, tx) = UnixStream::pair()?;
@@ -42,7 +43,7 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
         signal_hook::low_level::pipe::register(sig, tx)?;
         pipes.push((sig, rx));
     }
-    let mut control = Control::start(program, args.len());
+    let mut control = Control::start(program, args.len(), allow_poweroff);
     let prepared = control.as_mut().and_then(|c| c.install_settings(args));
     let real = program.to_string_lossy();
     let sock = control

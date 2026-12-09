@@ -16,7 +16,9 @@ limit.
 > to hand off. Near a usage limit it compacts, then switches to an
 > account with quota left (`cswap switch`), answering Claude Code's
 > "session belongs to another account" prompt after its own switch, or
-> waits for the reset. Poweroff comes next. Ctrl-Z does not suspend the session (known, being worked
+> waits for the reset. Started with poweroff allowed, it powers the machine
+> off when Claude asks, once Claude's last turn has ended and nothing is
+> left running. Ctrl-Z does not suspend the session (known, being worked
 > on). The design is in [specs/autopilot.md](specs/autopilot.md) and the
 > build order in [plans/roadmap.md](plans/roadmap.md).
 
@@ -115,9 +117,13 @@ Claude reads overnight can talk it into one:
 CLAUDE_AUTOPILOT_POWEROFF=1 claude      # or: claude-autopilot --allow-poweroff
 ```
 
-It also needs logind to allow it without a password (normal for a local
-login; often not over SSH). `request poweroff` says so up front if either
-is missing.
+`CLAUDE_AUTOPILOT_POWEROFF` counts only in the environment, never in the
+configuration file: the opt-in is for one launch. It also needs logind to
+allow a poweroff without a password (normal for a local login; often not
+over SSH). `request poweroff` asks logind and says so up front if either
+is missing. After it, the countdown (`POWEROFF_DELAY`) starts each time
+the session goes idle with nothing pending; any turn or key stops it
+until the next idle. `claude-autopilot request cancel` drops it.
 
 ## Configuration
 
@@ -132,7 +138,7 @@ Environment variables, or `KEY=value` lines in
 | `RESET_MARGIN` | `5m` | wait this long past a reset |
 | `IDLE_GUARD` | `30s` | never type within this long after your last key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn |
-| `CLAUDE_AUTOPILOT_POWEROFF` | unset | `1` allows poweroff requests for this session |
+| `CLAUDE_AUTOPILOT_POWEROFF` | unset | `1` allows poweroff requests for this session (environment only) |
 | `CSWAP` | `cswap` | the cswap binary |
 
 Full list and meaning: [specs/autopilot.md "Configuration"](specs/autopilot.md#configuration).

@@ -48,6 +48,17 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// one-word prompt, inside a session too (hooks run there), D13.
 pub const CLIENT_SUBCOMMANDS: &[&str] = &["hook", "statusline", "status", "request"];
 
+/// The wrapper's own flag: allows poweroff requests for this session. It
+/// is removed before claude starts (Claude Code has no such flag).
+pub const ALLOW_POWEROFF: &str = "--allow-poweroff";
+
+/// Removes every [`ALLOW_POWEROFF`] from `args`; true when there was one.
+pub fn take_allow_poweroff<T: AsRef<std::ffi::OsStr>>(args: &mut Vec<T>) -> bool {
+    let before = args.len();
+    args.retain(|a| a.as_ref() != ALLOW_POWEROFF);
+    args.len() != before
+}
+
 /// Flags that make a run non-interactive or print and exit.
 const DIRECT_FLAGS: &[&str] = &["-p", "--print", "-v", "--version", "-h", "--help"];
 

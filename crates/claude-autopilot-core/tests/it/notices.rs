@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use claude_autopilot_core::config::{Config, HandoffAt};
 use claude_autopilot_core::planner::{
-    AGENT_GUIDE, Input, NOTICE_GAP, Planner, SETTLE, Timer, TurnState,
+    Input, NOTICE_GAP, Planner, SETTLE, Timer, TurnState, agent_guide,
 };
 use claude_autopilot_core::protocol::Request;
 use claude_autopilot_core::request::Then;
@@ -182,9 +182,23 @@ fn stop_is_blocked_with_the_notice_unless_stop_hook_active() {
 
 #[test]
 fn session_start_prints_the_agent_guide_and_the_handoff_line() {
+    let guide = agent_guide(false);
+    assert!(guide.contains("Poweroff is not allowed in this session."));
+    let allowed = agent_guide(true);
+    assert!(
+        allowed.contains("Poweroff is allowed in this session")
+            && allowed.contains("`claude-autopilot request poweroff`"),
+        "{allowed}"
+    );
+    let mut p = Planner::with_config(Config {
+        poweroff: true,
+        ..Config::default()
+    });
+    let a = p.on_event(ev("SessionStart", &json!({"source": "startup"})), T0);
+    assert_eq!(printed(&a).as_deref(), Some(allowed.as_str()));
     let mut p = Planner::new();
     let a = p.on_event(ev("SessionStart", &json!({"source": "startup"})), T0);
-    assert_eq!(printed(&a).as_deref(), Some(AGENT_GUIDE));
+    assert_eq!(printed(&a).as_deref(), Some(guide.as_str()));
     p.on_event(Input::Timer(Timer::Settle), T0 + SETTLE);
     // A compaction the wrapper typed for a request naming a handoff.
     let mut c = compact(Then::Continue);
@@ -202,12 +216,12 @@ fn session_start_prints_the_agent_guide_and_the_handoff_line() {
     let out = printed(&a).expect("printed");
     assert_eq!(
         out,
-        format!("{AGENT_GUIDE}\n\nCompacted by autopilot; read /w/.tmp/handoff.md first.")
+        format!("{guide}\n\nCompacted by autopilot; read /w/.tmp/handoff.md first.")
     );
     // The line comes once: a later SessionStart has the guide only.
     let a = p.on_event(
         ev("SessionStart", &json!({"source": "compact"})),
         T + Duration::from_secs(10),
     );
-    assert_eq!(printed(&a).as_deref(), Some(AGENT_GUIDE));
+    assert_eq!(printed(&a).as_deref(), Some(guide.as_str()));
 }

@@ -7,6 +7,7 @@ mod launch;
 mod limits;
 mod notices;
 mod planner;
+mod poweroff;
 mod request;
 mod settings;
 mod support;

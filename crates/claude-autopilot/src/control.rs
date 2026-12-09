@@ -26,7 +26,7 @@ use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
 };
 
-use crate::cswap::{Running, SwitchLock, time_limit};
+use crate::cswap::{Done, Job, Running, SwitchLock};
 use crate::log::Log;
 use crate::runtime;
 use crate::settings;
@@ -92,6 +92,12 @@ pub struct Control {
     cswap: String,
     /// The cswap command running, at most one (the planner waits for each).
     running: Option<Running>,
+    /// The `busctl` or `systemctl` child running for poweroff, at most one.
+    system: Option<Running>,
+    /// A request whose reply waits ([`Action::Hold`]), for [`Action::Answer`].
+    held: Option<UnixStream>,
+    /// The planner held the message being handled.
+    hold: bool,
     lock: SwitchLock,
     /// The session's terminal cells, for the account-move dialog.
     screen: Screen,
@@ -103,7 +109,7 @@ impl Control {
     /// Opens the log, the runtime directory and the control socket. `None`
     /// means plain pass-through: the reason is logged, or printed on stderr
     /// when there is no log to write it to (no log, no action: I3).
-    pub fn start(real: &Path, arg_count: usize) -> Option<Self> {
+    pub fn start(real: &Path, arg_count: usize, allow_poweroff: bool) -> Option<Self> {
         let mut log = match Log::open() {
             Ok(l) => l,
             Err(e) => {
@@ -124,9 +130,16 @@ impl Control {
             real.display()
         ));
         log.line(&format!("cwd {cwd}"));
-        let config = load_config(Path::new(&cwd), &mut log);
+        let mut config = load_config(Path::new(&cwd), &mut log);
         let cswap = config.cswap.clone();
-        log.line("poweroff: not allowed");
+        if allow_poweroff {
+            config.poweroff = true;
+            log.line("poweroff: allowed (--allow-poweroff)");
+        } else if config.poweroff {
+            log.line(&format!("poweroff: allowed ({}=1)", config::POWEROFF_KEY));
+        } else {
+            log.line("poweroff: not allowed");
+        }
         let dir = runtime::dir();
         if let Err(reason) = runtime::ensure(&dir) {
             log.line(&format!(
@@ -167,6 +180,9 @@ impl Control {
                     watches: Watches::default(),
                     cswap,
                     running: None,
+                    system: None,
+                    held: None,
+                    hold: false,
                     lock: SwitchLock::new(&dir),
                     screen: Screen::new(24, 80),
                     cwd,
@@ -216,6 +232,9 @@ impl Control {
         if let Some(r) = &self.running {
             v.extend(r.poll_fds());
         }
+        if let Some(r) = &self.system {
+            v.extend(r.poll_fds());
+        }
         v.extend(self.conns.iter().map(|c| c.stream.as_fd()));
         v
     }
@@ -228,6 +247,7 @@ impl Control {
             .iter()
             .map(|c| c.deadline)
             .chain(self.running.as_ref().map(Running::deadline))
+            .chain(self.system.as_ref().map(Running::deadline))
             .map(|d| d.saturating_sub(now))
             .min()
     }
@@ -242,6 +262,8 @@ impl Control {
         let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
         let running_fds = self.running.as_ref().map_or(0, |r| r.poll_fds().len());
         let running_ready = it.by_ref().take(running_fds).any(|r| r);
+        let system_fds = self.system.as_ref().map_or(0, |r| r.poll_fds().len());
+        let system_ready = it.by_ref().take(system_fds).any(|r| r);
         let conn_ready: Vec<bool> = it.collect();
 
         if timer_ready {
@@ -253,14 +275,17 @@ impl Control {
         let now = boot_now();
         if let Some(r) = &mut self.running
             && (running_ready || now >= r.deadline())
-            && let Some((cmd, result)) = r.on_ready(now)
+            && let Some(done) = r.on_ready(now)
         {
             self.running = None;
-            match &result {
-                Ok(_) => self.log.line(&format!("cswap {} done", cmd.args()[0])),
-                Err(why) => self.log.line(&format!("cswap failed: {why}")),
-            }
-            self.apply(Input::Cswap(cmd, result));
+            self.finished(done);
+        }
+        if let Some(r) = &mut self.system
+            && (system_ready || now >= r.deadline())
+            && let Some(done) = r.on_ready(now)
+        {
+            self.system = None;
+            self.finished(done);
         }
         // Connections first, so a full table frees room before accepting.
         // From the last down: swap_remove moves an already handled one.
@@ -354,6 +379,14 @@ impl Control {
             ReadOutcome::Line(line) => {
                 let fd = self.conns[i].fds.pop();
                 let reply = self.handle(&line, fd);
+                if std::mem::take(&mut self.hold) {
+                    // The reply comes with a later input (Action::Answer).
+                    match self.conns[i].stream.try_clone() {
+                        Ok(s) => self.held = Some(s),
+                        Err(e) => self.log.line(&format!("cannot hold the request: {e}")),
+                    }
+                    return true;
+                }
                 // A reply is far smaller than a socket buffer, so one
                 // non-blocking write sends it; a client that is gone or
                 // does not read loses it.
@@ -413,6 +446,7 @@ impl Control {
         v["cwd"] = self.cwd.clone().into();
         v["log"] = self.log.path().display().to_string().into();
         v["socket"] = self.sock.display().to_string().into();
+        v["poweroff"] = self.planner.poweroff_status(boot_now());
         v
     }
 
@@ -454,23 +488,28 @@ impl Control {
                 },
                 Action::Unwatch => self.watches.clear(),
                 Action::Cswap(c) => {
-                    self.log
-                        .line(&format!("running {} {}", self.cswap, c.args().join(" ")));
-                    if self.running.is_some() {
-                        later.push(Input::Cswap(
-                            c,
-                            Err("another cswap command is running".into()),
-                        ));
-                    } else {
-                        match Running::start(&self.cswap, c, boot_now(), time_limit(c)) {
-                            Ok(r) => self.running = Some(r),
-                            Err(why) => {
-                                self.log.line(&format!("cswap failed: {why}"));
-                                later.push(Input::Cswap(c, Err(why)));
-                            }
-                        }
+                    if let Some(done) = self.spawn(Job::Cswap(c)) {
+                        later.push(done);
                     }
                 }
+                Action::AskLogind => {
+                    if let Some(done) = self.spawn(Job::Logind) {
+                        later.push(done);
+                    }
+                }
+                Action::PowerOff => {
+                    if let Some(done) = self.spawn(Job::PowerOff) {
+                        later.push(done);
+                    }
+                }
+                Action::Hold => self.hold = true,
+                Action::Answer(r) => match self.held.take() {
+                    // As in `serve`: one non-blocking write.
+                    Some(s) => {
+                        let _ = (&s).write_all(r.to_line().as_bytes());
+                    }
+                    None => self.log.line("no held request to answer"),
+                },
                 Action::Lock => {
                     let taken = self.lock.try_take().unwrap_or_else(|e| {
                         self.log.line(&format!("cannot take the switch lock: {e}"));
@@ -498,6 +537,46 @@ impl Control {
             self.apply(input);
         }
         reply
+    }
+
+    /// Starts `job`'s child, already logged by the planner or here (I3);
+    /// the input to feed back when it cannot start.
+    fn spawn(&mut self, job: Job) -> Option<Input> {
+        let (bin, args) = job.command(&self.cswap);
+        self.log.line(&format!("running {bin} {}", args.join(" ")));
+        let slot_busy = match job {
+            Job::Cswap(_) => self.running.is_some(),
+            Job::Logind | Job::PowerOff => self.system.is_some(),
+        };
+        let started = if slot_busy {
+            Err(format!("another {bin} command is running"))
+        } else {
+            Running::start(job, &self.cswap, boot_now(), job.time_limit())
+        };
+        match started {
+            Ok(r) => {
+                match job {
+                    Job::Cswap(_) => self.running = Some(r),
+                    Job::Logind | Job::PowerOff => self.system = Some(r),
+                }
+                None
+            }
+            Err(why) => {
+                self.log.line(&format!("{bin} failed: {why}"));
+                Some(input_of((job, Err(why))))
+            }
+        }
+    }
+
+    /// A child finished: logs it and tells the planner.
+    fn finished(&mut self, done: Done) {
+        let (job, result) = &done;
+        let name = job.name();
+        match result {
+            Ok(_) => self.log.line(&format!("{name} done")),
+            Err(why) => self.log.line(&format!("{name} failed: {why}")),
+        }
+        self.apply(input_of(done));
     }
 
     /// A watch fired: tells the planner.
@@ -620,6 +699,15 @@ fn read_conn(c: &mut Conn) -> ReadOutcome {
 
 /// The configuration from the environment, the user's config file and
 /// the project's `.claude/aw/config`; each value logged with its source.
+/// The planner's input for a finished child.
+fn input_of((job, result): Done) -> Input {
+    match job {
+        Job::Cswap(c) => Input::Cswap(c, result),
+        Job::Logind => Input::Logind(result),
+        Job::PowerOff => Input::PoweredOff(result.map(|_| ())),
+    }
+}
+
 fn load_config(cwd: &Path, log: &mut Log) -> Config {
     let user_path = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())

@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D21**. Newest first. Grep, never read whole:
+**Max: D22**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,27 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D22 · 2026-12-09 · Poweroff: environment-only opt-in, logind asked by busctl, own slot
+
+**Decision.** `CLAUDE_AUTOPILOT_POWEROFF` is read from the environment
+only, never from `~/.config/claude-autopilot/config`; `--allow-poweroff`
+is removed from claude's arguments. logind's `CanPowerOff` is asked with
+`busctl` as a child with a 2 s limit, and the `request poweroff` reply
+waits for the answer (one such reply at a time). A poweroff does not take
+the request slot: a compact request leaves it pending. A key stops the
+countdown until the next Idle. **Why.** D9's opt-in is per launch; a line
+in a file Claude can write would make it permanent. Asking logind from the
+wrapper, not from the CLI, works from a sandboxed Bash that reaches only
+the control socket (D15), and keeps the loop from blocking; 2 s fits the
+CLI's 3 s deadline. A handoff compaction before the poweroff is the
+normal end of a night, so it must not drop the poweroff. A key at the
+keyboard means someone is there: fail safe (I5). **Rejected.** The CLI
+asking logind and sending the answer (the sandbox may block the system
+bus); checking once at start (the answer changes when another user logs
+in); a blocking call on the loop. **Source.** `specs/autopilot.md`
+"Poweroff" was silent on these when M5 opened; probe: `busctl …
+CanPowerOff` printed `s "yes"` (systemd 255).
 
 ## D21 · 2026-12-09 · M4 lessons: probe external claims, replay captures, consistent live prompts
 

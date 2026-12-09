@@ -146,6 +146,11 @@ impl Planner {
         self.next_message = Some(retry_message(&error));
     }
 
+    /// When a retry is due, if one is scheduled.
+    pub(super) fn retry_due(&self) -> Option<Duration> {
+        self.retry.due.as_ref().map(|(at, _)| *at)
+    }
+
     /// A completed turn resets the retries.
     pub(super) fn turn_completed_retry(&mut self) {
         self.retry = Retry::default();

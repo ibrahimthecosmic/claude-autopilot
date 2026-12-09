@@ -19,6 +19,7 @@ Check this table before reading code to debug.
 | The fake claude prints a line with its start missing (`GOT:xit` for `exit`), now and then | bash `read -t` timed out mid-line and the partial bytes were dropped | Keep `part` on a timeout (status > 128) and prepend it to the next read |
 | `state Settling -> Busy (new prompt_id)` in the log right after a compaction, and the next typing a minute late | Claude Code's status line reports the `/compact`'s own `prompt_id` after `PostCompact`; the fake never did | The first `prompt_id` after a compaction is no turn (fixed); for anything else timing-dependent, see the entry on the fake's limits |
 | `Claude Code didn't start because this folder isn't trusted.` from a scripted session | Enter on the trust dialog chose its default, "No, exit" (D11) | Down, then Enter; `scripts/live-check` does it |
+| A live check waits for a command's output on the screen and never sees it | Claude Code folds a Bash call into "Ran 1 shell command": its output is not drawn | Have Claude redirect the output to a file and read the file (`scripts/live-check` poweroff phase) |
 | New log files under `~/.local/state/claude-autopilot`, or a test that passes here and fails elsewhere | a test ran the wrapper or a client with the user's real XDG or Claude Code settings directories | Start it through the harness (`start`, `start_with`, `client`), which isolates them |
 
 ## Traps
@@ -102,7 +103,12 @@ the entry to a pointer.
   removes the session variables. A new directory or variable the wrapper
   reads gets isolated in the harness in the same commit.
 - Example: `crates/claude-autopilot/tests/it/harness.rs` `start_with`; a
-  first M2 run left five logs in the real state directory. Worst case:
+  first M2 run left five logs in the real state directory.
+- The same holds for the machine: `start_with` puts fake `busctl` and
+  `systemctl` first on `PATH` and points `CSWAP` at a missing file, so no
+  test asks logind, powers the machine off or switches the user's
+  account. A new external command the wrapper runs gets its fake there in
+  the same commit. Worst case:
   `CSWAP` (the harness points it at a missing path, or a test's fake):
   the real cswap is per user, so a test switching accounts would move
   every session of the user's.

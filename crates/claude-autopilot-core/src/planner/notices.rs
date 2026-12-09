@@ -17,14 +17,27 @@ pub const NOTICE_GAP: Duration = Duration::from_mins(2);
 /// How many times a notice that asks for something is delivered at most.
 pub const NOTICE_MAX: u8 = 3;
 
-/// What `SessionStart` prints, every time.
-pub const AGENT_GUIDE: &str = "This session runs under claude-autopilot, which types for you \
-    when nobody is at the keyboard. To compact: write your handoff, then run `claude-autopilot \
-    request compact --file <instructions>` (or the instructions on stdin, at most 10,000 \
-    characters); the wrapper types /compact, hands Claude Code your instructions, then types a \
-    continue message. To wait for a long process with a small context, add `--then wait` and \
-    `--wait-pid <pid>` or `--wait-file <path>`. `claude-autopilot status` shows the wrapper's \
-    state.";
+/// What `SessionStart` prints, every time, for a session whose poweroff is
+/// `allowed` or not.
+#[must_use]
+pub fn agent_guide(allowed: bool) -> String {
+    let poweroff = if allowed {
+        "Poweroff is allowed in this session: if the user asked for it, run `claude-autopilot \
+         request poweroff` once the work is done, and the machine powers off after your last \
+         turn."
+    } else {
+        "Poweroff is not allowed in this session."
+    };
+    format!(
+        "This session runs under claude-autopilot, which types for you when nobody is at the \
+         keyboard. To compact: write your handoff, then run `claude-autopilot request compact \
+         --file <instructions>` (or the instructions on stdin, at most 10,000 characters); the \
+         wrapper types /compact, hands Claude Code your instructions, then types a continue \
+         message. To wait for a long process with a small context, add `--then wait` and \
+         `--wait-pid <pid>` or `--wait-file <path>`. {poweroff} `claude-autopilot status` shows \
+         the wrapper's state."
+    )
+}
 
 /// Which notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +189,7 @@ impl Planner {
     pub(super) fn hook_output(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
         match &h.kind {
             HookKind::SessionStart { source } => {
-                let mut text = AGENT_GUIDE.to_owned();
+                let mut text = agent_guide(self.config.poweroff);
                 if *source == Source::Compact
                     && let Some(handoff) = self.handoff_line.take()
                 {

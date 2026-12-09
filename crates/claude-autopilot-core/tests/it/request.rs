@@ -216,12 +216,6 @@ fn cancel_drops_the_request_and_the_wait() {
         "{r:?}"
     );
     assert!(p.pending().is_none());
-    // Poweroff waits for its milestone.
-    let r = request(&mut p, Request::Poweroff, T0);
-    assert!(
-        matches!(&r, Reply::Error(e) if e.contains("not available")),
-        "{r:?}"
-    );
 }
 
 #[test]

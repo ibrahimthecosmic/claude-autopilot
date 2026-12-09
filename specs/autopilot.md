@@ -94,8 +94,8 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   version, the Claude Code version (from the first snapshot), the
   settings in force and whether poweroff is allowed. `claude-autopilot
   status` prints the path.
-- **Slow work off the loop**: `cswap` and `systemctl` run as child
-  processes watched by the loop (pidfd), with a 30 s limit after which they
+- **Slow work off the loop**: `cswap`, `busctl` and `systemctl` run as child
+  processes watched by the loop (pidfd), with a 30 s limit (2 s for `busctl`) after which they
   are killed and treated as failed. The loop never blocks on them.
 
 ### Real binary and pass-through
@@ -197,8 +197,10 @@ rejected: "poweroff is not available in this version", exit 1).
 > /compact, hands Claude Code your instructions, then types a continue
 > message. To wait for a long process with a small context, add
 > `--then wait` and `--wait-pid <pid>` or `--wait-file <path>`.
-> Poweroff is <allowed | not allowed> in this session. `claude-autopilot
-> status` shows the wrapper's state.
+> Poweroff is not allowed in this session. | Poweroff is allowed in this
+> session: if the user asked for it, run `claude-autopilot request
+> poweroff` once the work is done, and the machine powers off after your
+> last turn. `claude-autopilot status` shows the wrapper's state.
 
 **Status line**: `claude-autopilot statusline` reads its stdin to the end
 (the JSON is the **snapshot**), hands it to a helper copy of itself
@@ -327,11 +329,19 @@ Durations (`--timeout`, and the configuration's) are a number with `s`,
   the file the continue message points to (default `.tmp/handoff.md` if it
   exists at request time, else none). Empty instructions → rejected;
   neither `--file` nor piped stdin (stdin a terminal) → usage, exit 2.
-- `request poweroff`: power off after the work ends. Rejected unless the
-  session was started with poweroff allowed (`CLAUDE_AUTOPILOT_POWEROFF=1`
-  or `claude-autopilot --allow-poweroff`), and unless logind's
-  `CanPowerOff` is `yes`.
-- `request cancel`: drop the pending request, any wait and any poweroff; with nothing to drop it is still accepted and says so.
+- `request poweroff`: power off once the work ends ("Poweroff"). Rejected
+  at once unless the session was started with poweroff allowed
+  (`CLAUDE_AUTOPILOT_POWEROFF=1` or `claude-autopilot --allow-poweroff`).
+  Otherwise the wrapper asks logind (`CanPowerOff`) and replies with its
+  answer: `yes` → accepted; anything else (`challenge`, `no`, `na`, an
+  error, no answer within 2 s) → rejected, naming it. A poweroff is not
+  the pending request: it neither takes nor replaces the request slot,
+  and a compact request leaves it pending. A poweroff request while one
+  is pending is accepted and says so (no new check); one while logind is
+  being asked for another is rejected ("a poweroff check is running").
+- `request cancel`: drop the pending request, any wait and any poweroff
+  (a poweroff request still waiting for logind's answer is then rejected,
+  "cancelled"); with nothing to drop it is still accepted and says so.
 - `status [--json]`: the planner's state, the session id, the last
   snapshot's figures (context tokens and window, each window's percentage
   and reset, the Claude Code version), the current account, the pending
@@ -543,15 +553,29 @@ log, failure notice; otherwise log only. Every other value
 
 ### Poweroff
 
-Allowed only when the session was started with it (`--allow-poweroff` or
-`CLAUDE_AUTOPILOT_POWEROFF=1`; logged at start). After an accepted
-request, each time the state becomes Idle the delay `POWEROFF_DELAY`
-starts. At the deadline, all must hold: Idle; no pending request, wait or
-limit wait; the last `Stop` had empty `background_tasks` and
-`session_crons`; no key since the delay started; `CanPowerOff` is still
-`yes`. Then: log, `systemctl poweroff` (failure → logged). Activity
-postpones (the delay restarts at the next Idle); only `request cancel` or
-the session exiting drops it (a crash must not power off).
+Allowed only when the session was started with it (`--allow-poweroff`, an
+argument of the wrapper's own that claude never sees, or
+`CLAUDE_AUTOPILOT_POWEROFF=1` in the environment, never from the
+configuration file: D22); logged at start and stated in the agent guide.
+
+logind is asked with `busctl call org.freedesktop.login1
+/org/freedesktop/login1 org.freedesktop.login1.Manager CanPowerOff`, which
+prints `s "yes"` (probed, systemd 255, local login). It runs as a child
+with a 2 s limit, so the answer reaches the `request` CLI within its 3 s
+deadline; the request's reply waits for it (one such reply at a time). `busctl` and `systemctl` are found on `PATH`.
+
+After an accepted request, each time the state becomes Idle the countdown
+`POWEROFF_DELAY` starts, unless a request, a wait or a limit wait is
+pending, or the last `Stop` had non-empty `background_tasks` or
+`session_crons` (a finishing task starts a turn of its own). A turn, a
+compaction, anything the wrapper types or a user key stops the countdown;
+it starts again at the next Idle. At its end the same conditions must
+still hold; then logind is asked again, and when its answer arrives it
+must be `yes` and the conditions must hold still. Then: log, `systemctl
+poweroff` (a child, 30 s limit). A refusal or failure is logged and drops
+the poweroff (no retry: I5). Otherwise only `request cancel`, a new
+conversation (below) or the session exiting drops it (a crash must not
+power off). `status` shows it: pending, or the countdown's end.
 
 ### Clocks
 
@@ -582,7 +606,9 @@ and ignores the rest. Values are read once at start and logged with their
 source; a value that does not parse is logged and the next source is used.
 `HANDOFF_AT` is tokens (`350000`, `350k`, `1m`) or a percent (`35%`).
 M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
-`QUOTA_WARN_AT`, `RESET_MARGIN` and `CSWAP`; the rest arrive with M5.
+`QUOTA_WARN_AT`, `RESET_MARGIN` and `CSWAP`; M5 adds `POWEROFF_DELAY` and
+`CLAUDE_AUTOPILOT_POWEROFF` (environment only, like `CLAUDE_AUTOPILOT`
+and `CLAUDE_AUTOPILOT_CLAUDE`).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -592,7 +618,7 @@ M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
 | `RESET_MARGIN` | `5m` | wait past a reset before continuing |
 | `IDLE_GUARD` | `30s` | no typing within this long after a user key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn before powering off |
-| `CLAUDE_AUTOPILOT_POWEROFF` | unset | `1`: poweroff requests may be accepted (same as `--allow-poweroff`) |
+| `CLAUDE_AUTOPILOT_POWEROFF` | unset | environment only; `1`: poweroff requests may be accepted (same as `--allow-poweroff`) |
 | `CSWAP` | `cswap` | the cswap binary |
 | `CLAUDE_AUTOPILOT_CLAUDE` | `PATH` lookup | the real claude binary |
 | `CLAUDE_AUTOPILOT` | on | `off`: exec claude directly |
@@ -605,7 +631,7 @@ M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
 - Compact, then switch; reversed only after a hit limit (D4)
 - Rust, one binary, poll-based loop (D5)
 - One audited `unsafe` for the pty spawn (D7)
-- Poweroff needs an opt-in at launch (D9)
+- Poweroff needs an opt-in at launch (D9); environment-only opt-in, logind asked by `busctl`, own slot (D22)
 - Review findings folded in: settle before Idle, subagent events ignored,
   no blind retries, one request slot, wake not cancelled by other turns,
   pidfd waits, bounded limit cycles (D10)
@@ -616,7 +642,7 @@ M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
   reason; the allowlist entry in the wrapper's settings prevents it (D15).
 - The session id is adopted from the first `SessionStart`, and again from
   any `SessionStart` with source `clear`, `resume` or `fork` (a new
-  conversation in the same process): pending request, waits and notices
+  conversation in the same process): pending request, waits, poweroff and notices
   are dropped (logged). A later `SessionStart(startup)` with another id,
   and every other event or snapshot of another id, is dropped (logged once
   per id). Hook events before the first `SessionStart` are dropped.
@@ -706,7 +732,7 @@ Tests are named when the milestone that builds them opens.
   `request_with_a_dead_socket_exits_3`,
   `rejected_request_exits_1_with_the_reason`,
   `a_dead_pid_is_rejected_at_request_time`,
-  `poweroff_is_not_available_yet`.
+  `request_poweroff_without_the_opt_in_exits_1`.
 - Typing (M3): `crates/claude-autopilot-core/tests/it/typing.rs`:
   `never_types_while_starting_busy_settling_or_compacting`,
   `waits_out_idle_guard_after_a_key`,
@@ -777,6 +803,24 @@ Tests are named when the milestone that builds them opens.
   `no_submit_60_s_after_the_dialog_is_a_failure`; end to end,
   `crates/claude-autopilot/tests/it/limits.rs`
   `a_switch_answers_the_account_move_dialog`.
-- Poweroff: refused without the opt-in; only after Idle + delay with all
-  conditions; postponed by activity; dropped on exit.
-- Idle wrapper: 0% CPU over 60 s, RSS < 5 MB.
+- Poweroff (M5): `crates/claude-autopilot-core/tests/it/poweroff.rs`:
+  `rejected_without_the_opt_in`,
+  `the_reply_waits_for_logind_and_names_its_answer`,
+  `a_request_while_checking_is_rejected_and_while_pending_accepted`,
+  `a_compact_request_leaves_the_poweroff_pending`,
+  `countdown_starts_at_idle_and_ends_in_a_second_check`,
+  `turns_keys_and_typing_stop_the_countdown_until_the_next_idle`,
+  `pending_request_wait_or_background_work_holds_the_countdown`,
+  `logind_no_or_a_failed_systemctl_drops_the_poweroff`,
+  `cancel_and_a_new_conversation_drop_the_poweroff`; the opt-in:
+  `crates/claude-autopilot-core/tests/it/config.rs`
+  `poweroff_opt_in_comes_from_the_environment_only`,
+  `crates/claude-autopilot-core/tests/it/launch.rs`
+  `allow_poweroff_is_the_wrappers_own_argument`; end to end with fake
+  `busctl` and `systemctl` first on `PATH`:
+  `crates/claude-autopilot/tests/it/poweroff.rs`
+  `request_poweroff_reports_loginds_answer`,
+  `poweroff_runs_systemctl_after_the_delay`; the agent guide's poweroff
+  sentence: `session_start_prints_the_agent_guide_and_the_handoff_line`.
+- Idle wrapper (M5): 0% CPU over 60 s, RSS < 5 MB, measured from `/proc`
+  by `scripts/live-check idle` on a real session.
