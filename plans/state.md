@@ -13,7 +13,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M5: T1–T5 done (poweroff built; 0.2.0, README, install-check); next T6 (live checks).
+- M5: T1–T5 done (poweroff built; 0.2.0, README, install-check); T6: idle and poweroff live checks passed; B4 waits for the user's target account.
 
 ## Next
 

@@ -19,6 +19,11 @@ then a release whose README install steps work from a clean shell.
 - [ ] T6 Live: `scripts/live-check poweroff` (real logind, fake `systemctl`, short delay: reports logind's answer, the fake is called once) and `idle` (0% CPU over 60 s, RSS < 5 MB from `/proc`); B4: a live switch to an account pair not yet approved, only after the user approves the target account — done when both phases pass and B4 is answered; touches scripts
 
 ## Notes
+- T6 live: idle 0 CPU ticks over 60 s, RSS 2956 kB
+  (.tmp/logs/live-check-20261209T180710Z.log); poweroff reply "poweroff
+  accepted (logind: yes) …", the fake systemctl called once with
+  `poweroff` (.tmp/logs/live-check-20261209T181135Z.log). B4 waits for the
+  user to name the target account.
 - T3 and T4 landed as one commit: the binary does not compile against the
   planner's new actions without its half.
 - Release order at close: `scripts/check --all`, merge, then push and tag

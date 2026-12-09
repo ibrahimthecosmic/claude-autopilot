@@ -3,7 +3,7 @@
 
   scripts/live-check [--model haiku] [--dir DIR] [--warn-at N] [phase ...]
 
-Phases (default: compact and wait, in this order; switch only when named):
+Phases (default: compact and wait, in this order; the others only when named):
   compact   Claude writes a handoff and asks for a compaction; the wrapper
             types /compact, then the continue message; Claude resumes from
             the handoff.
@@ -16,6 +16,14 @@ Phases (default: compact and wait, in this order; switch only when named):
             every Claude Code session of the user's: ask first. The account
             the run started on is switched back to at the end, whatever
             happened.
+  idle      With nothing to do, the wrapper uses no CPU over 60 s (its
+            utime + stime in /proc do not move) and its RSS is under 5 MB
+            (I6).
+  poweroff  The session starts with CLAUDE_AUTOPILOT_POWEROFF=1 and
+            POWEROFF_DELAY=10s, and a fake `systemctl` first on PATH (the
+            run refuses to start otherwise): Claude runs `request poweroff`;
+            its reply reports the real logind's answer; with `yes`, the
+            fake is called once with `poweroff` after the turn ends.
 
 Builds the release binary first and puts it first on PATH, so the session's
 `claude-autopilot` is this tree's. Uses your real Claude Code login: each run
@@ -34,10 +42,10 @@ ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("--model", default="haiku")
 ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "claude-autopilot-live"))
 ap.add_argument("--warn-at", type=int, help="QUOTA_WARN_AT for the session (the switch phase)")
-ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait, switch (default: compact wait)")
+ap.add_argument("phases", nargs="*", metavar="phase", help="compact, wait, switch, idle, poweroff (default: compact wait)")
 args = ap.parse_args()
 phases = args.phases or ["compact", "wait"]
-KNOWN = {"compact", "wait", "switch"}
+KNOWN = {"compact", "wait", "switch", "idle", "poweroff"}
 if set(phases) - KNOWN:
     ap.error(f"unknown phase: {', '.join(sorted(set(phases) - KNOWN))}")
 if "switch" in phases and not args.warn_at:
@@ -75,12 +83,26 @@ if subprocess.run(["cargo", "build", "-q", "--release", "-p", "claude-autopilot"
 # wrapper variables, and the wrapper's settings at their defaults.
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(("CLAUDE_AUTOPILOT", "CLAUDECODE", "CLAUDE_CODE"))
-       and k not in ("IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW", "QUOTA_WARN_AT", "RESET_MARGIN", "CSWAP")}
+       and k not in ("IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW", "QUOTA_WARN_AT", "RESET_MARGIN", "CSWAP",
+                     "POWEROFF_DELAY")}
 if args.warn_at:
     env["QUOTA_WARN_AT"] = str(args.warn_at)
 env["PATH"] = f"{REPO}/target/release:" + env["PATH"]
 env["XDG_STATE_HOME"] = STATE
 env.setdefault("TERM", "xterm-256color")
+FAKE_BIN = f"{BASE}/bin"
+SYSTEMCTL_CALLS = f"{BASE}/systemctl.calls"
+if "poweroff" in phases:
+    # The real logind answers; the poweroff itself reaches only this fake.
+    os.makedirs(FAKE_BIN)
+    with open(f"{FAKE_BIN}/systemctl", "w") as f:
+        f.write(f'#!/bin/sh\necho "$*" >> {SYSTEMCTL_CALLS}\n')
+    os.chmod(f"{FAKE_BIN}/systemctl", 0o755)
+    env["PATH"] = f"{FAKE_BIN}:" + env["PATH"]
+    if shutil.which("systemctl", path=env["PATH"]) != f"{FAKE_BIN}/systemctl":
+        sys.exit("the fake systemctl is not first on PATH: refusing to run the poweroff phase")
+    env["CLAUDE_AUTOPILOT_POWEROFF"] = "1"
+    env["POWEROFF_DELAY"] = "10s"
 
 buf = bytearray()
 lock = threading.Lock()
@@ -257,6 +279,53 @@ if "switch" in phases:
             ev(f"switched back to account {start_account}: exit {r.returncode}")
         else:
             ev("the starting account was unknown: not switched back; check `cswap status`")
+
+if "idle" in phases:
+    until(lambda: status().get("state") == "Idle", 120, "Idle before the measure")
+    time.sleep(10)  # past the last turn's status line refreshes
+
+    def cpu_ticks():
+        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return int(f[11]) + int(f[12])  # utime, stime (fields 14 and 15)
+
+    def rss_kb():
+        m = re.search(r"VmRSS:\s+(\d+) kB", open(f"/proc/{pid}/status").read())
+        return int(m.group(1))
+
+    start, events = cpu_ticks(), wlog().count("\n")
+    time.sleep(60)
+    ticks, lines = cpu_ticks() - start, wlog().count("\n") - events
+    hz = os.sysconf("SC_CLK_TCK")
+    ev(f"wrapper pid {pid}: {ticks} ticks of CPU (1/{hz} s) and {lines} log lines in 60 s; RSS {rss_kb()} kB")
+    check(ticks == 0, "no CPU over 60 s while idle")
+    check(rss_kb() < 5 * 1024, "RSS under 5 MB")
+
+if "poweroff" in phases:
+    check("poweroff: allowed (CLAUDE_AUTOPILOT_POWEROFF=1)" in wlog(), "poweroff allowed at start")
+    # Claude Code folds a Bash call's output away ("Ran 1 shell command"):
+    # the reply is read from a file, not the screen.
+    say("The user asked for this: run exactly this shell command, then end your turn with the "
+        "one-word reply DONE: claude-autopilot request poweroff > .tmp/poweroff.txt 2>&1")
+    until(lambda: "logind CanPowerOff:" in wlog(), 180, "logind asked")
+    answer = next(l for l in wlog().splitlines() if "logind CanPowerOff:" in l).split("logind CanPowerOff: ", 1)[1]
+    ev(f"logind CanPowerOff: {answer}")
+    def reply():
+        try:
+            return open(f"{PROJ}/.tmp/poweroff.txt").read()
+        except OSError:
+            return ""
+
+    until(lambda: "logind: yes" in reply() or f"CanPowerOff is {answer}" in reply(), 60,
+          "the request's reply reports logind's answer")
+    ev(f"reply: {reply().strip()}")
+    if answer == "yes":
+        until(lambda: os.path.exists(SYSTEMCTL_CALLS), 180, "systemctl poweroff run after the delay")
+        time.sleep(15)
+        calls = open(SYSTEMCTL_CALLS).read() if os.path.exists(SYSTEMCTL_CALLS) else ""
+        check(calls == "poweroff\n", f"run once, with poweroff (got {calls!r})")
+        check(status().get("poweroff") == "started", "status: poweroff started")
+    else:
+        check(not os.path.exists(SYSTEMCTL_CALLS), "no poweroff without logind's yes")
 
 check(typed("/compact") == compacts, f"/compact typed {compacts} time(s)")
 os.write(fd, b"/exit")
