@@ -13,11 +13,11 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M3 T7 (binary: watches and e2e); handoff in `.tmp/handoff.md`.
+- M3 T8 (agentic-workflow integration); handoff in `.tmp/handoff.md` (T7 since done).
 
 ## Next
 
-1. M3 T7, then the tasks in order.
+1. M3 T8, then the tasks in order.
 
 ## Waiting on the user
 

@@ -27,6 +27,7 @@ use rustix::time::{
 use crate::log::Log;
 use crate::runtime;
 use crate::settings;
+use crate::watch::{Fired, Watches};
 
 /// Environment variable naming the control socket in the session.
 pub const SOCK_VAR: &str = "CLAUDE_AUTOPILOT_SOCK";
@@ -35,12 +36,12 @@ const MAX_CONNS: usize = 16;
 /// How long a client has to send its message line.
 const READ_DEADLINE: Duration = Duration::from_secs(1);
 
-/// The current `CLOCK_BOOTTIME` reading: the planner's `now`.
 /// The wall clock, Unix seconds: what wait timeouts are measured on.
 fn wall_now() -> i64 {
     rustix::time::clock_gettime(ClockId::Realtime).tv_sec
 }
 
+/// The current `CLOCK_BOOTTIME` reading: the planner's `now`.
 fn boot_now() -> Duration {
     let t = rustix::time::clock_gettime(ClockId::Boottime);
     Duration::new(
@@ -82,8 +83,8 @@ pub struct Control {
     typed: Vec<u8>,
     /// The pidfd of the pending compact request's `--wait-pid`.
     request_pidfd: Option<OwnedFd>,
-    /// The pidfd of the armed wait.
-    wait_pidfd: Option<OwnedFd>,
+    /// The armed wait's watches.
+    watches: Watches,
     cwd: String,
     settings_file: Option<PathBuf>,
 }
@@ -152,7 +153,7 @@ impl Control {
                     deadlines: BTreeMap::new(),
                     typed: Vec::new(),
                     request_pidfd: None,
-                    wait_pidfd: None,
+                    watches: Watches::default(),
                     cwd,
                     settings_file: None,
                 })
@@ -186,13 +187,14 @@ impl Control {
     }
 
     /// The descriptors to poll for input, in the order [`Self::on_ready`]
-    /// expects them: the timer, the listener (while there is room), then
-    /// each connection.
+    /// expects them: the timer, the listener (while there is room), the
+    /// wait's watches, then each connection.
     pub fn poll_fds(&self) -> Vec<BorrowedFd<'_>> {
         let mut v = vec![self.timer.as_fd()];
         if self.accepting() {
             v.push(self.listener.as_fd());
         }
+        v.extend(self.watches.poll_fds());
         v.extend(self.conns.iter().map(|c| c.stream.as_fd()));
         v
     }
@@ -213,10 +215,14 @@ impl Control {
         let mut it = ready.iter().copied();
         let timer_ready = it.next().unwrap_or(false);
         let listener_ready = accepting && it.next().unwrap_or(false);
+        let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
         let conn_ready: Vec<bool> = it.collect();
 
         if timer_ready {
             self.on_timer();
+        }
+        for f in self.watches.on_ready(&watch_ready) {
+            self.fired(f);
         }
         // Connections first, so a full table frees room before accepting.
         // From the last down: swap_remove moves an already handled one.
@@ -364,6 +370,7 @@ impl Control {
         let actions = self.planner.on_event(input, boot_now());
         let mut rearm = false;
         let mut reply = Reply::Ok;
+        let mut later = Vec::new();
         for a in actions {
             match a {
                 Action::Log(text) => self.log.line(&text),
@@ -373,17 +380,41 @@ impl Control {
                 }
                 Action::Reply(r) => reply = r,
                 Action::Write(bytes) => self.typed.extend_from_slice(&bytes),
-                Action::Watch(Watch::Pid(_)) => self.wait_pidfd = self.request_pidfd.take(),
-                Action::Watch(Watch::File(f)) => {
-                    self.log.line(&format!("watch {f}: not watched yet"));
-                }
-                Action::Unwatch => self.wait_pidfd = None,
+                Action::Watch(Watch::Pid(pid)) => match self.request_pidfd.take() {
+                    Some(fd) => self.watches.pid(pid, fd),
+                    // The request is refused without its pidfd, so this
+                    // cannot happen; the timeout still ends the wait.
+                    None => self
+                        .log
+                        .line(&format!("no pidfd for pid {pid}: not watched")),
+                },
+                Action::Watch(Watch::File(f)) => match self.watches.file(&f) {
+                    Ok(true) => later.push(Fired::File(f)),
+                    Ok(false) => {}
+                    Err(e) => self
+                        .log
+                        .line(&format!("{e}; the timeout still ends the wait")),
+                },
+                Action::Unwatch => self.watches.clear(),
             }
         }
         if rearm {
             self.arm();
         }
+        // The planner is not re-entered while its actions run.
+        for f in later {
+            self.fired(f);
+        }
         reply
+    }
+
+    /// A watch fired: tells the planner.
+    fn fired(&mut self, f: Fired) {
+        let input = match f {
+            Fired::Pid(pid) => Input::PidExited(pid),
+            Fired::File(path) => Input::FileAppeared(path),
+        };
+        self.apply(input);
     }
 
     fn on_timer(&mut self) {

@@ -12,6 +12,7 @@ mod request;
 mod runtime;
 mod settings;
 mod term;
+mod watch;
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
