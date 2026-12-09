@@ -1,10 +1,17 @@
-//! cswap's output read (`list --json`, `status --json`) and the account choice: switch to an available account, or wait for the earliest reset.
+//! cswap's output read (`list --json`, `status --json`) and the account choice under the account policy: switch to the first eligible account, switch back up the ranks, or wait for the earliest reset.
 //!
-//! Spec: specs/autopilot.md "Limits".
+//! Spec: specs/autopilot.md "Limits"; specs/accounts.md "The account choice".
 
 use serde_json::Value;
 
+use crate::policy::{Mode, Policy};
 use crate::snapshot::Snapshot;
+
+/// How far below its threshold every window of a higher-ranked account
+/// must be for a switch back to it, in percentage points: closer, the
+/// next snapshot would make it exhausted again, and each round trip
+/// costs a compaction.
+pub const SWITCH_BACK_GAP: f64 = 10.0;
 
 /// The `schemaVersion` this wrapper reads.
 const SCHEMA: u64 = 1;
@@ -44,15 +51,29 @@ pub struct List {
     pub accounts: Vec<Account>,
 }
 
-/// Reads `cswap status --json`: the active account's slot.
+/// What `cswap status --json` says about the active account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Its slot.
+    pub number: u64,
+    /// Its login's email, when cswap gives one.
+    pub email: Option<String>,
+}
+
+/// Reads `cswap status --json`: the active account's slot and email.
 ///
 /// # Errors
 /// What does not read, for the failure notice.
-pub fn read_status(text: &str) -> Result<u64, String> {
+pub fn read_status(text: &str) -> Result<Status, String> {
     let v = document(text)?;
-    v.get("activeAccountNumber")
+    let number = v
+        .get("activeAccountNumber")
         .and_then(Value::as_u64)
-        .ok_or_else(|| "no activeAccountNumber".to_owned())
+        .ok_or_else(|| "no activeAccountNumber".to_owned())?;
+    Ok(Status {
+        number,
+        email: v.get("email").and_then(Value::as_str).map(str::to_owned),
+    })
 }
 
 /// Reads `cswap list --json`. An account without usage figures is kept
@@ -154,47 +175,135 @@ pub enum Choice {
 
 /// What the choice knows about the current account.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Current {
+pub struct Current<'a> {
     /// Its slot.
     pub number: u64,
+    /// Its email, when known (`cswap status`).
+    pub email: Option<&'a str>,
     /// Its windows from its latest counted snapshot, when there is one.
     pub snapshot: Option<[Usage; 2]>,
     /// Whether a `rate_limit` failure made it exhausted.
     pub rate_limited: bool,
 }
 
-/// The account choice (spec "Account check"): the available account with
-/// the lowest maximum window (ties: lowest slot); else the account,
-/// current included, with the earliest available-at.
+/// The policy in force and the base threshold, as the choice applies
+/// them.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules<'a> {
+    /// The account policy; `None`: no policy (every account `quota`).
+    pub policy: Option<&'a Policy>,
+    /// `QUOTA_WARN_AT`.
+    pub base_warn: u8,
+}
+
+impl Rules<'_> {
+    /// No policy: every account alike at `base_warn`.
+    #[must_use]
+    pub fn plain(base_warn: u8) -> Rules<'static> {
+        Rules {
+            policy: None,
+            base_warn,
+        }
+    }
+
+    /// The threshold of an account (an unknown email: the default).
+    #[must_use]
+    pub fn threshold(&self, email: Option<&str>) -> u8 {
+        match self.policy {
+            Some(p) => match email {
+                Some(e) => p.threshold(e, self.base_warn),
+                None => p.default_warn.unwrap_or(self.base_warn),
+            },
+            None => self.base_warn,
+        }
+    }
+
+    /// The mode of an account; an unknown email or no policy: `quota`.
+    #[must_use]
+    pub fn mode(&self, email: Option<&str>) -> Mode {
+        match (self.policy, email) {
+            (Some(p), Some(e)) => p.mode(e),
+            _ => Mode::Quota,
+        }
+    }
+
+    /// The rank of a `ranked` account.
+    #[must_use]
+    pub fn rank(&self, email: Option<&str>) -> Option<usize> {
+        self.policy.zip(email).and_then(|(p, e)| p.rank(e))
+    }
+
+    fn warn(&self, email: Option<&str>) -> f64 {
+        f64::from(self.threshold(email))
+    }
+
+    /// Whether `a` may be switched to: not the current one, not `off`,
+    /// fetched now, every window below its threshold; with a policy, an
+    /// account without an email cannot be told from an `off` one.
+    fn eligible(&self, a: &Account, current: u64) -> bool {
+        let email = a.email.as_deref();
+        if a.number == current || !a.usage_ok || self.mode(email) == Mode::Off {
+            return false;
+        }
+        if self.policy.is_some() && email.is_none() {
+            return false;
+        }
+        let warn = self.warn(email);
+        let below = |u: &Usage| u.pct.is_some_and(|p| p < warn);
+        below(&a.five_hour) && below(&a.seven_day)
+    }
+
+    /// The order key of an eligible account: ranked by rank, then the
+    /// rest by the lowest maximum window, then the lowest slot.
+    fn order(&self, a: &Account) -> (usize, f64, u64) {
+        let rank = self.rank(a.email.as_deref()).unwrap_or(usize::MAX);
+        (rank, max_pct(a), a.number)
+    }
+}
+
+/// The account choice when the current account must be left (exhausted,
+/// or `off`): the first eligible account in the order (specs/accounts.md
+/// "The account choice"); else the account not `off`, the current one
+/// included unless it is `off`, with the earliest available-at. With no
+/// policy this is the choice of specs/autopilot.md "Account check".
 #[must_use]
-pub fn choose(list: &List, current: &Current, warn_at: f64, margin_secs: i64) -> Choice {
-    let below = |u: &Usage| u.pct.is_some_and(|p| p < warn_at);
-    let available = list
+pub fn choose(list: &List, current: &Current<'_>, rules: &Rules<'_>, margin_secs: i64) -> Choice {
+    let first = list
         .accounts
         .iter()
-        .filter(|a| a.number != current.number && a.usage_ok)
-        .filter(|a| below(&a.five_hour) && below(&a.seven_day))
+        .filter(|a| rules.eligible(a, current.number))
         .min_by(|a, b| {
-            max_pct(a)
-                .total_cmp(&max_pct(b))
-                .then(a.number.cmp(&b.number))
+            let (ra, pa, na) = rules.order(a);
+            let (rb, pb, nb) = rules.order(b);
+            ra.cmp(&rb).then(pa.total_cmp(&pb)).then(na.cmp(&nb))
         });
-    if let Some(a) = available {
+    if let Some(a) = first {
         return Choice::Switch(a.number);
     }
     let mut best: Option<(i64, bool, u64)> = None;
     for a in &list.accounts {
         let is_current = a.number == current.number;
+        let email = if is_current {
+            current.email.or(a.email.as_deref())
+        } else {
+            a.email.as_deref()
+        };
+        if rules.mode(email) == Mode::Off
+            || (!is_current && rules.policy.is_some() && email.is_none())
+        {
+            continue;
+        }
+        let warn = rules.warn(email);
         let at = if is_current {
             let windows = current.snapshot.unwrap_or([a.five_hour, a.seven_day]);
-            available_at(&windows, warn_at).or_else(|| {
+            available_at(&windows, warn).or_else(|| {
                 current
                     .rate_limited
                     .then(|| earliest_reset(&windows))
                     .flatten()
             })
         } else if a.usage_ok {
-            available_at(&[a.five_hour, a.seven_day], warn_at)
+            available_at(&[a.five_hour, a.seven_day], warn)
         } else {
             None
         };
@@ -212,6 +321,94 @@ pub fn choose(list: &List, current: &Current, warn_at: f64, margin_secs: i64) ->
         },
         None => Choice::Nothing,
     }
+}
+
+/// The ranked accounts above the current one: every ranked account when
+/// the current one is not ranked.
+fn ranked_above(policy: &Policy, current_rank: Option<usize>) -> impl Iterator<Item = &str> {
+    policy
+        .entries
+        .iter()
+        .filter(|e| e.mode == Mode::Ranked)
+        .take(current_rank.map_or(usize::MAX, |r| r - 1))
+        .map(|e| e.email.as_str())
+}
+
+/// Whether a switch-back is due (specs/accounts.md "The account choice",
+/// step 2): a ranked account above the current one that cswap has
+/// (`cswap_emails`; empty: not yet listed, so every one counts) has no
+/// known available-at, or one at or before `now` (Unix seconds).
+/// `known` gives an account's known available-at by email. The current
+/// account's email must be known and the current account not `off`.
+pub fn switch_back_due(
+    rules: &Rules<'_>,
+    current_email: Option<&str>,
+    cswap_emails: &[&str],
+    known: impl Fn(&str) -> Option<i64>,
+    now: i64,
+) -> bool {
+    let (Some(policy), Some(email)) = (rules.policy, current_email) else {
+        return false;
+    };
+    if rules.mode(Some(email)) == Mode::Off {
+        return false;
+    }
+    ranked_above(policy, rules.rank(Some(email)))
+        .filter(|e| {
+            cswap_emails.is_empty() || cswap_emails.iter().any(|c| c.eq_ignore_ascii_case(e))
+        })
+        .any(|e| known(e).is_none_or(|at| at <= now))
+}
+
+/// The switch-back on `cswap list`: the first ranked account above the
+/// current one that is eligible with every window at least
+/// [`SWITCH_BACK_GAP`] below its threshold.
+#[must_use]
+pub fn switch_back(list: &List, current: &Current<'_>, rules: &Rules<'_>) -> Option<u64> {
+    let policy = rules.policy?;
+    let email = current.email?;
+    for above in ranked_above(policy, rules.rank(Some(email))) {
+        let Some(a) = list.accounts.iter().find(|a| {
+            a.email
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case(above))
+        }) else {
+            continue;
+        };
+        if !rules.eligible(a, current.number) {
+            continue;
+        }
+        let room = rules.warn(a.email.as_deref()) - SWITCH_BACK_GAP;
+        let clear = |u: &Usage| u.pct.is_some_and(|p| p <= room);
+        if clear(&a.five_hour) && clear(&a.seven_day) {
+            return Some(a.number);
+        }
+    }
+    None
+}
+
+/// The known available-at of each account in a list, by email: its
+/// available-at at its threshold, for the accounts that have one.
+#[must_use]
+pub fn known_available_at(list: &List, rules: &Rules<'_>) -> Vec<(String, Option<i64>)> {
+    list.accounts
+        .iter()
+        .filter_map(|a| {
+            let email = a.email.clone()?;
+            let at = a
+                .usage_ok
+                .then(|| available_at(&[a.five_hour, a.seven_day], rules.warn(Some(&email))))
+                .flatten();
+            Some((email, at))
+        })
+        .collect()
+}
+
+/// An account's available-at from its windows at `threshold` (a percent):
+/// the latest reset among the windows at or past it.
+#[must_use]
+pub fn available_at_at(windows: &[Usage; 2], threshold: u8) -> Option<i64> {
+    available_at(windows, f64::from(threshold))
 }
 
 fn max_pct(a: &Account) -> f64 {

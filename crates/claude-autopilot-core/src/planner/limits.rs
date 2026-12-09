@@ -144,7 +144,7 @@ impl Planner {
     /// A `cswap status` result outside an account check.
     fn on_status(&mut self, result: Result<String, String>, out: &mut Vec<Action>) {
         match result.and_then(|t| cswap::read_status(&t)) {
-            Ok(n) => self.see_account(n, out),
+            Ok(st) => self.see_account(st.number, out),
             // Claude asked for nothing yet: logged only.
             Err(why) => out.push(Action::Log(format!("cswap status failed: {why}"))),
         }

@@ -168,7 +168,8 @@ impl Planner {
         match (step, cmd) {
             (Step::Status, Cswap::Status) => {
                 match result.and_then(|t| cswap::read_status(&t)) {
-                    Ok(n) => {
+                    Ok(st) => {
+                        let n = st.number;
                         let before = self.limits.account;
                         self.see_account(n, out);
                         if before.is_some_and(|b| b != n) {
@@ -230,11 +231,17 @@ impl Planner {
         };
         let current = Current {
             number,
+            email: None,
             snapshot: self.limits.counted,
             rate_limited: self.limits.rate_limited,
         };
         let margin = i64::try_from(self.config.reset_margin.as_secs()).unwrap_or(i64::MAX);
-        match cswap::choose(list, &current, f64::from(self.config.quota_warn_at), margin) {
+        match cswap::choose(
+            list,
+            &current,
+            &cswap::Rules::plain(self.config.quota_warn_at),
+            margin,
+        ) {
             Choice::Switch(to) => self.run_switch(to, None, now, out),
             Choice::Wait {
                 switch: Some(to),

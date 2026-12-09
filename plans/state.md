@@ -14,7 +14,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M6: T3 (the account choice with a policy) next.
+- M6: T4 (the planner) next.
 
 ## Next
 

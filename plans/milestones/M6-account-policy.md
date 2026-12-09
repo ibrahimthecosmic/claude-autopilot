@@ -21,7 +21,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   invalid files whole, resolve an account's threshold — done when
   `valid_forms_read`, `each_invalid_form_rejects_the_file` pass;
   touches `claude-autopilot-core`
-- [ ] T3 The account choice with a policy: eligible (off, no email),
+- [x] T3 The account choice with a policy: eligible (off, no email),
   order (ranked, then quota), the limit wait over non-`off` accounts,
   switch-back candidates with `SWITCH_BACK_GAP`, known available-at —
   done when `no_policy_chooses_as_before`,
