@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D12**. Newest first. Grep, never read whole:
+**Max: D13**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,30 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D13 · 2026-12-09 · Client subcommands win; status finds wrappers; status line not delayed
+
+**Decision.** A first argument `hook`, `statusline`, `status` or `request`
+runs that client subcommand even inside a session; only
+`CLAUDE_AUTOPILOT=off` overrides it. So with the alias, `claude status` is
+the wrapper's status, not a session with that one-word prompt (`\claude
+status` gives the session). `status` outside a session asks every socket in
+the runtime directory. The status line starts the user's command before
+sending the snapshot, so the wrapper can never delay it. Hook commands use
+the wrapper's absolute path. Messages are at most 64 KiB (clients send
+only the fields used, never tool input or output) and at most 16
+connections are open at once. **Why.** Hooks must reach this binary under
+the alias's name without starting a session; a one-word prompt equal to a
+subcommand name is rare and has two escapes. A user asking for status from
+another terminal has no `CLAUDE_AUTOPILOT_SOCK`. The status line is
+visible on every refresh, so any latency the wrapper added would break I1.
+**Rejected.** Hidden names (`__hook`): the spec and README already promise
+`claude-autopilot status`, and hooks need no secrecy. A pid file per
+wrapper for discovery: the socket names carry the pid already. Forwarding
+raw hook JSON: a `PostToolUse` payload holds the whole tool output, which
+would break the 5 MB RSS bound (I6).
+**Source.** M2 opening (T1), spec silent on all four; agent guide moved to
+M3 by the user, 2026-12-09.
 
 ## D12 · 2026-12-09 · Public repository; installer and release pulled forward from M5
 
