@@ -13,8 +13,8 @@ const WARN: Rules<'static> = Rules {
 };
 const MARGIN: i64 = 300;
 /// 2026-12-12T20:40:00Z, and a day later.
-const SOON: i64 = 1_797_108_000;
-const LATER: i64 = SOON + 86_400;
+pub(crate) const SOON: i64 = 1_797_108_000;
+pub(crate) const LATER: i64 = SOON + 86_400;
 
 fn iso(t: i64) -> String {
     claude_autopilot_core::utc::timestamp(t, 0).replace(".000Z", "Z")
@@ -33,7 +33,7 @@ pub(crate) fn acct(
            "usage": {"fiveHour": w(five), "sevenDay": w(seven)}})
 }
 
-fn list(active: u64, accounts: &[Value]) -> List {
+pub(crate) fn list(active: u64, accounts: &[Value]) -> List {
     let text = json!({"schemaVersion": 1, "activeAccountNumber": active, "accounts": accounts});
     read_list(&text.to_string()).expect("test list reads")
 }
@@ -245,7 +245,7 @@ use claude_autopilot_core::snapshot::Snapshot;
 
 use crate::support::{compact, ev, idle, logs, printed, request};
 
-const T: Duration = Duration::from_secs(200);
+pub(crate) const T: Duration = Duration::from_secs(200);
 
 /// A snapshot of session `s`: prompt id, 5-hour and 7-day percentages.
 pub(crate) fn usage(
@@ -268,7 +268,7 @@ fn status_result(p: &mut Planner, n: u64) -> Vec<claude_autopilot_core::planner:
 }
 
 /// The additional context a `UserPromptSubmit` at `now` gets, if any.
-fn notice(p: &mut Planner, now: Duration) -> Option<String> {
+pub(crate) fn notice(p: &mut Planner, now: Duration) -> Option<String> {
     let a = p.on_event(ev("UserPromptSubmit", &json!({"prompt": "go"})), now);
     printed(&a).map(|out| {
         let v: Value = serde_json::from_str(&out).expect("JSON");
@@ -279,7 +279,7 @@ fn notice(p: &mut Planner, now: Duration) -> Option<String> {
     })
 }
 
-fn account_planner(n: u64) -> Planner {
+pub(crate) fn account_planner(n: u64) -> Planner {
     let mut p = idle();
     assert_eq!(
         p.start().last(),
@@ -415,7 +415,7 @@ impl Run {
         Run::on(p)
     }
 
-    fn on(p: Planner) -> Self {
+    pub(crate) fn on(p: Planner) -> Self {
         Run {
             p,
             now: T,
@@ -437,7 +437,7 @@ impl Run {
         self
     }
 
-    fn typed(&self) -> String {
+    pub(crate) fn typed(&self) -> String {
         String::from_utf8(self.typed.clone()).expect("text")
     }
 
@@ -485,7 +485,7 @@ impl Run {
 
     /// Like `turn_fails`, but the turn completes, its status line showing
     /// the 5-hour window at `five` (under `prompt`, before and after `Stop`).
-    fn turn_completes(&mut self, prompt: &str, five: f64) {
+    pub(crate) fn turn_completes(&mut self, prompt: &str, five: f64) {
         self.feed(ev(
             "UserPromptSubmit",
             &json!({"prompt": continue_message(None)}),
@@ -501,7 +501,8 @@ impl Run {
     }
 
     pub(crate) fn status(&mut self, n: u64) -> Vec<Action> {
-        let out = json!({"schemaVersion": 1, "activeAccountNumber": n}).to_string();
+        let out = json!({"schemaVersion": 1, "activeAccountNumber": n, "email": format!("a{n}@x")})
+            .to_string();
         self.cswap(Cswap::Status, Ok(out))
     }
 
@@ -515,7 +516,7 @@ impl Run {
     }
 }
 
-fn has(a: &[Action], want: &Action) -> bool {
+pub(crate) fn has(a: &[Action], want: &Action) -> bool {
     a.contains(want)
 }
 

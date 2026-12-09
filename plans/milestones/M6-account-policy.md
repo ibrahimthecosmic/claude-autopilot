@@ -27,7 +27,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   done when `no_policy_chooses_as_before`,
   `an_off_account_is_never_chosen`, `ranked_before_quota_in_rank_order`
   pass; touches `claude-autopilot-core` (`cswap`)
-- [ ] T4 The planner: a policy event (in force, rejected → last good,
+- [x] T4 The planner: a policy event (in force, rejected → last good,
   broken at start), the current account's email from `cswap status`,
   per-account thresholds in exhaustion and the quota notice (re-evaluated
   on a policy change), the account check's off-current and switch-back

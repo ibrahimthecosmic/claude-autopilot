@@ -1,5 +1,6 @@
 //! Integration tests of `claude-autopilot-core`: one binary, one module per area.
 
+mod accounts;
 mod compaction;
 mod config;
 mod dialog;

@@ -94,8 +94,8 @@ work@example.com off
   - no file, or the file deleted → **no policy** (behaviour before M6);
   - invalid or unreadable file → the **last good policy** this wrapper
     read stays in force, and a failure notice says the file was rejected
-    and why (once per distinct reason). At start, with no last good
-    policy, the policy is **broken**: the account check never switches
+    and why (once per distinct reason). With no last good policy (at
+    start, or after no file), the policy is **broken**: the account check never switches
     and never waits (`Nothing`, with a failure notice), until a valid
     file or no file is read. The quota notice still uses `QUOTA_WARN_AT`.
 - The wrapper reads and parses; the planner gets the result as an
@@ -231,9 +231,10 @@ current account's mode, rank and threshold.
 ### Changes to `specs/autopilot.md` on implementation
 
 Made in the commit that implements them:
-- "Limits", "Account check": the choice (the "Available accounts…" and
-  "None available…" items) and "Not exhausted → nothing" point here.
-- "Notices", quota: `QUOTA_WARN_AT` → the account's threshold.
+- "Limits", "Account check": the choice and "Not exhausted → nothing"
+  point here (done, M6 T4).
+- "Notices", quota: `QUOTA_WARN_AT` → the account's threshold (done, M6
+  T4).
 - "Real binary and pass-through": `accounts` beside the client
   subcommands.
 - "Configuration": `QUOTA_WARN_AT` is the base default, overridden per
@@ -241,7 +242,7 @@ Made in the commit that implements them:
 - "Interactions", cswap: `cswap status --json` `email` (probed with cswap
   0.3.2).
 - Glossary (`specs/README.md`): exhausted / available use the account's
-  threshold; new terms below.
+  threshold; new terms below (done, M6 T4).
 
 New glossary terms: **account policy** (the modes, ranks and thresholds
 in force), **policy file**, **mode** (`ranked`, `quota`, `off`),

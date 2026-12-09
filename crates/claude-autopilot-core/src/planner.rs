@@ -5,15 +5,16 @@
 //! wrapper arms and feeds back as [`Input::Timer`].
 //! Typing and the compaction flow live in `typing`, notices in `notices`,
 //! waits in `waits`, usage limits in `limits`, the account-move dialog in
-//! `dialog`, poweroff in `poweroff`.
+//! `dialog`, the account policy in `policy`, poweroff in `poweroff`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
-//! "Planner (core, pure)".
+//! "Planner (core, pure)"; specs/accounts.md.
 
 mod check;
 mod dialog;
 mod failures;
 mod limits;
 mod notices;
+mod policy;
 mod poweroff;
 mod typing;
 mod waits;
@@ -149,6 +150,8 @@ pub enum Input {
     Logind(Result<String, String>),
     /// `systemctl poweroff` finished: the answer to [`Action::PowerOff`].
     PoweredOff(Result<(), String>),
+    /// The account policy file was read (at start, and on every change).
+    Policy(crate::policy::PolicyRead),
 }
 
 /// What the planner asks the wrapper to do.
@@ -230,6 +233,9 @@ pub struct Planner {
     retry: failures::Retry,
     dialog: Option<dialog::Armed>,
     poweroff: poweroff::Poweroff,
+    policy: policy::PolicyState,
+    /// The rejection reason last raised as a failure notice.
+    policy_noticed: Option<String>,
 }
 
 impl Default for Planner {
@@ -282,6 +288,8 @@ impl Planner {
             retry: failures::Retry::default(),
             dialog: None,
             poweroff: poweroff::Poweroff::None,
+            policy: policy::PolicyState::None,
+            policy_noticed: None,
         }
     }
 
@@ -363,7 +371,10 @@ impl Planner {
             // Type only re-checks (below); the wrapper answers Wall with
             // the wall clock instead.
             Input::Timer(Timer::Type | Timer::Wall) => {}
-            Input::Wall(wall) => self.on_wall(wall, now, &mut out),
+            Input::Wall(wall) => {
+                self.switch_back_wall(wall, now, &mut out);
+                self.on_wall(wall, now, &mut out);
+            }
             Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
             Input::FileAppeared(path) => self.on_file(&path, &mut out),
             Input::Cswap(cmd, result) => self.on_cswap(cmd, result, now, &mut out),
@@ -377,6 +388,7 @@ impl Planner {
             Input::Timer(Timer::Poweroff) => self.on_poweroff_timer(now, &mut out),
             Input::Logind(result) => self.on_logind(&result, now, &mut out),
             Input::PoweredOff(result) => self.on_powered_off(result, &mut out),
+            Input::Policy(read) => self.on_policy(read, &mut out),
         }
         self.try_type(now, &mut out);
         self.poweroff_tick(now, &mut out);
@@ -399,6 +411,7 @@ impl Planner {
             "state": state,
             "session_id": self.session_id,
             "account": self.limits.account,
+            "policy": self.policy_json(),
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,

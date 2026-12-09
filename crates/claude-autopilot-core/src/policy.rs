@@ -13,6 +13,17 @@ pub const MAX_ACCOUNTS: usize = 64;
 pub const HEADER: &str = "# claude-autopilot account policy: edit with `claude-autopilot accounts`\n\
      # (saving from the screen rewrites this file; other comments are not kept)\n";
 
+/// What reading the policy file gave: what the wrapper tells the planner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyRead {
+    /// No file (or it was deleted): no policy.
+    Missing,
+    /// A valid file.
+    Valid(Policy),
+    /// An invalid or unreadable file, and why.
+    Rejected(String),
+}
+
 /// How the wrapper may use an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -227,6 +238,32 @@ impl Policy {
             out.push('\n');
         }
         out
+    }
+}
+
+impl fmt::Display for Policy {
+    /// One line for the log: `default warn 90; rank 1 a@x; quota b@x warn 95; off c@x`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts = Vec::new();
+        if let Some(w) = self.default_warn {
+            parts.push(format!("default warn {w}"));
+        }
+        let mut rank = 0;
+        for e in &self.entries {
+            let what = if e.mode == Mode::Ranked {
+                rank += 1;
+                format!("rank {rank}")
+            } else {
+                e.mode.word().to_owned()
+            };
+            let warn = e.warn.map(|w| format!(" warn {w}")).unwrap_or_default();
+            parts.push(format!("{what} {}{warn}", e.email));
+        }
+        if parts.is_empty() {
+            write!(f, "empty (every account alike)")
+        } else {
+            write!(f, "{}", parts.join("; "))
+        }
     }
 }
 
