@@ -7,4 +7,5 @@ mod notices;
 mod planner;
 mod request;
 mod settings;
+mod support;
 mod typing;

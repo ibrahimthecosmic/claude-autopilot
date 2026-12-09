@@ -282,15 +282,10 @@ impl Control {
                 self.log.line(&format!("message refused: {e}"));
                 Reply::Error(e.to_string())
             }
-            Ok(Message::Event(Event::Hook(h))) => {
-                self.apply(Input::Hook(h));
-                Reply::Ok
-            }
-            Ok(Message::Event(Event::Snapshot(s))) => {
-                self.apply(Input::Snapshot(s));
-                Reply::Ok
-            }
+            Ok(Message::Event(Event::Hook(h))) => self.apply(Input::Hook(h)),
+            Ok(Message::Event(Event::Snapshot(s))) => self.apply(Input::Snapshot(s)),
             Ok(Message::Request(Request::Status)) => Reply::Status(self.status()),
+            Ok(Message::Request(r)) => self.apply(Input::Request(r)),
         }
     }
 
@@ -304,9 +299,12 @@ impl Control {
         v
     }
 
-    fn apply(&mut self, input: Input) {
+    /// Feeds one input to the planner and performs its actions; returns the
+    /// planner's reply, else `Ok`.
+    fn apply(&mut self, input: Input) -> Reply {
         let actions = self.planner.on_event(input, boot_now());
         let mut rearm = false;
+        let mut reply = Reply::Ok;
         for a in actions {
             match a {
                 Action::Log(text) => self.log.line(&text),
@@ -314,11 +312,13 @@ impl Control {
                     self.deadlines.insert(kind, at);
                     rearm = true;
                 }
+                Action::Reply(r) => reply = r,
             }
         }
         if rearm {
             self.arm();
         }
+        reply
     }
 
     fn on_timer(&mut self) {

@@ -209,7 +209,7 @@ fn stdin_holding(bytes: &[u8]) -> io::Result<OwnedFd> {
 /// `status [--json]`: the session's wrapper under a session, else every
 /// wrapper in the runtime directory.
 fn status(json: bool) -> u8 {
-    let line = protocol::request_line(Request::Status);
+    let line = protocol::request_line(&Request::Status);
     if let Some(sock) = session_sock() {
         return match finish(&start(sock.clone(), line), Instant::now() + DEADLINE) {
             Ok(Reply::Status(v)) => {
@@ -220,7 +220,7 @@ fn status(json: bool) -> u8 {
                 eprintln!("claude-autopilot status: {e}");
                 3
             }
-            Ok(Reply::Ok) => {
+            Ok(Reply::Ok | Reply::Accepted(_) | Reply::Print(_)) => {
                 eprintln!(
                     "claude-autopilot status: {}: no status in the reply",
                     sock.display()
@@ -266,7 +266,9 @@ fn status(json: bool) -> u8 {
                 ) => {}
             Err(e) => note(json, &format!("pid {pid}: {e}")),
             Ok(Reply::Error(e)) => note(json, &format!("pid {pid}: {e}")),
-            Ok(Reply::Ok) => note(json, &format!("pid {pid}: no status in the reply")),
+            Ok(Reply::Ok | Reply::Accepted(_) | Reply::Print(_)) => {
+                note(json, &format!("pid {pid}: no status in the reply"));
+            }
         }
     }
     if answered == 0 {

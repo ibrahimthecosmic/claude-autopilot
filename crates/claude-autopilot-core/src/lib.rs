@@ -10,6 +10,7 @@ pub mod keys;
 pub mod launch;
 pub mod planner;
 pub mod protocol;
+pub mod request;
 pub mod settings;
 pub mod snapshot;
 pub mod status;

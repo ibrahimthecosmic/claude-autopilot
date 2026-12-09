@@ -55,6 +55,8 @@ pub fn render(v: &Value) -> String {
         text(v.get("background_tasks")),
         text(v.get("session_crons"))
     );
+    let request = v.get("request").and_then(Value::as_str).unwrap_or("none");
+    let _ = writeln!(out, "request {request}");
     let _ = writeln!(out, "log {}", text(v.get("log")));
     out
 }
@@ -93,6 +95,7 @@ mod tests {
              5-hour window 42%, resets 2025-12-09T18:00:00.000Z\n\
              7-day window unknown, resets unknown\n\
              claude 2.1.0  background tasks 0  crons 1\n\
+             request none\n\
              log /l.log\n"
         );
         let bare = render(&json!({"state": "Starting", "snapshot": null}));

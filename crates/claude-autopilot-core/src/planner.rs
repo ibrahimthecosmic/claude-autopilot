@@ -3,7 +3,8 @@
 //! No I/O and no clock: `now` is an argument (`CLOCK_BOOTTIME` since an
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
-//! Spec: specs/autopilot.md "Turn state", "Planner (core, pure)".
+//! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
+//! "Compaction", "Planner (core, pure)".
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,7 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::field::Field;
-use crate::hook::{Hook, HookKind};
+use crate::hook::{Hook, HookKind, Source};
+use crate::protocol::{Reply, Request};
+use crate::request::Compact;
 use crate::snapshot::Snapshot;
 
 /// How long after the last hook event a Settling session counts as Idle.
@@ -31,6 +34,8 @@ pub enum TurnState {
     Settling,
     /// Nothing is running.
     Idle,
+    /// A compaction is running.
+    Compacting,
 }
 
 impl fmt::Display for TurnState {
@@ -40,6 +45,7 @@ impl fmt::Display for TurnState {
             TurnState::Busy => "Busy",
             TurnState::Settling => "Settling",
             TurnState::Idle => "Idle",
+            TurnState::Compacting => "Compacting",
         })
     }
 }
@@ -73,15 +79,26 @@ pub enum Input {
     Key(Key),
     /// A timer the planner armed has fired.
     Timer(Timer),
+    /// A request from a client; the planner's answer is a [`Action::Reply`].
+    Request(Request),
 }
 
 /// What the planner asks the wrapper to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Write one line to the log.
     Log(String),
     /// Arm (or move) the timer of this kind to fire at this instant.
     SetTimer(Timer, Duration),
+    /// Answer the message being handled (at most one per input).
+    Reply(Reply),
+}
+
+/// A running compaction: how it started, and the state it interrupted.
+#[derive(Debug, Clone, Copy)]
+struct Compaction {
+    auto: bool,
+    from: TurnState,
 }
 
 /// The planner's state.
@@ -98,6 +115,8 @@ pub struct Planner {
     foreign_logged: BTreeSet<String>,
     background_tasks: usize,
     session_crons: usize,
+    pending: Option<Compact>,
+    compaction: Option<Compaction>,
 }
 
 impl Default for Planner {
@@ -122,6 +141,8 @@ impl Planner {
             foreign_logged: BTreeSet::new(),
             background_tasks: 0,
             session_crons: 0,
+            pending: None,
+            compaction: None,
         }
     }
 
@@ -143,6 +164,12 @@ impl Planner {
         self.snapshot.as_ref()
     }
 
+    /// The pending compact request.
+    #[must_use]
+    pub fn pending(&self) -> Option<&Compact> {
+        self.pending.as_ref()
+    }
+
     /// Takes one input at `now` and returns what to do, in order.
     pub fn on_event(&mut self, input: Input, now: Duration) -> Vec<Action> {
         let mut out = Vec::new();
@@ -158,6 +185,7 @@ impl Planner {
                     self.go(TurnState::Idle, "settled", &mut out);
                 }
             }
+            Input::Request(r) => self.on_request(r, &mut out),
             Input::Timer(Timer::LongBusy) => {
                 if let Some(since) = self.busy_since
                     && self.state == TurnState::Busy
@@ -184,7 +212,52 @@ impl Planner {
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
+            "request": self.pending.as_ref().map(Compact::summary),
         })
+    }
+
+    fn on_request(&mut self, r: Request, out: &mut Vec<Action>) {
+        let reply = match r {
+            Request::Status => Reply::Status(self.status_json()),
+            Request::Compact(c) => self.on_compact(c, out),
+            Request::Cancel => {
+                if let Some(old) = self.pending.take() {
+                    out.push(Action::Log(format!("request cancelled: {}", old.summary())));
+                    Reply::Accepted("cancelled the pending compact request".into())
+                } else {
+                    out.push(Action::Log("cancel with nothing pending".into()));
+                    Reply::Accepted("nothing to cancel".into())
+                }
+            }
+            Request::Poweroff => {
+                out.push(Action::Log(
+                    "poweroff request rejected: not available".into(),
+                ));
+                Reply::Error("poweroff is not available in this version".into())
+            }
+        };
+        out.push(Action::Reply(reply));
+    }
+
+    fn on_compact(&mut self, c: Compact, out: &mut Vec<Action>) -> Reply {
+        let reject = |why: String, out: &mut Vec<Action>| {
+            out.push(Action::Log(format!("compact request rejected: {why}")));
+            Reply::Error(why)
+        };
+        if self.state == TurnState::Compacting {
+            return reject("a compaction is running; ask again after it".into(), out);
+        }
+        if let Err(why) = c.check() {
+            return reject(why, out);
+        }
+        out.push(Action::Log(format!("request accepted: {}", c.summary())));
+        let mut msg = String::new();
+        if let Some(old) = self.pending.replace(c) {
+            out.push(Action::Log(format!("request replaced: {}", old.summary())));
+            msg.push_str("replaced the pending compact request; ");
+        }
+        msg.push_str("/compact will be typed when the session is idle");
+        Reply::Accepted(msg)
     }
 
     fn on_hook(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
@@ -207,8 +280,12 @@ impl Planner {
             }
             (Some(cur), _) if *cur == h.session_id => {}
             (Some(_), Some(source)) if source.adopts() => {
+                let dropped = match self.pending.take() {
+                    Some(c) => format!("dropped {}", c.summary()),
+                    None => "nothing pending to drop".into(),
+                };
                 out.push(Action::Log(format!(
-                    "session {} adopted ({source}); nothing pending to drop",
+                    "session {} adopted ({source}); {dropped}",
                     h.session_id
                 )));
                 self.session_id = Some(h.session_id.clone());
@@ -224,7 +301,18 @@ impl Planner {
             // A subagent's tool calls say nothing about the main turn.
             return;
         }
+        if self.state == TurnState::Compacting {
+            self.while_compacting(h, now, out);
+            return;
+        }
         match &h.kind {
+            HookKind::PreCompact { trigger, .. } => {
+                self.compaction = Some(Compaction {
+                    auto: trigger == "auto",
+                    from: self.state,
+                });
+                self.go(TurnState::Compacting, &format!("PreCompact {trigger}"), out);
+            }
             HookKind::UserPromptSubmit { .. } | HookKind::PreToolUse | HookKind::PostToolUse => {
                 self.busy(now, h.kind.name(), out);
             }
@@ -252,12 +340,36 @@ impl Planner {
             // Other events refresh a settle period: something still happens.
             HookKind::SessionStart { .. }
             | HookKind::Notification { .. }
-            | HookKind::PreCompact { .. }
             | HookKind::PostCompact => {
                 if self.state == TurnState::Settling {
                     self.settle(now, h.kind.name(), out);
                 }
             }
+        }
+    }
+
+    /// Only the end of the compaction changes the state while it runs.
+    fn while_compacting(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
+        let ended = matches!(
+            h.kind,
+            HookKind::PostCompact
+                | HookKind::SessionStart {
+                    source: Source::Compact
+                }
+        );
+        if !ended {
+            return;
+        }
+        let c = self.compaction.take().unwrap_or(Compaction {
+            auto: false,
+            from: TurnState::Idle,
+        });
+        let why = format!("{} ends the compaction", h.kind.name());
+        match (c.auto, c.from) {
+            (true, TurnState::Busy) => {
+                self.go(TurnState::Busy, &why, out);
+            }
+            _ => self.settle(now, &why, out),
         }
     }
 
@@ -282,7 +394,7 @@ impl Planner {
         if let Field::Known(p) = &s.prompt_id {
             let new_prompt = self.last_prompt_id.as_ref().is_some_and(|last| last != p);
             self.last_prompt_id = Some(p.clone());
-            if new_prompt && self.state != TurnState::Starting {
+            if new_prompt && !matches!(self.state, TurnState::Starting | TurnState::Compacting) {
                 self.busy(now, "new prompt_id", out);
             }
         }
