@@ -280,6 +280,7 @@ impl Planner {
         });
         self.context_step = None;
         self.clear_notice(super::notices::Kind::Context, "compacted", out);
+        self.clear_notice(super::notices::Kind::Quota, "compacted", out);
         // The status line's next `prompt_id` is the `/compact`'s own,
         // reported after the compaction ends: no turn, so it counts as a
         // first one.

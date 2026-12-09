@@ -363,7 +363,7 @@ on compaction.
   then run claude-autopilot request compact --file <instructions>.`
 - **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` in a counted
   snapshot. Keyed by (account, window, `resets_at` rounded to the minute):
-  a new key raises it again. Text: `Autopilot: this account's <5-hour |
+  a new key raises it again. A switch of account clears it. Text: `Autopilot: this account's <5-hour |
   7-day> usage is at <P>% (resets <YYYY-MM-DD HH:MM> UTC), past the
   warning threshold (<W>%). Stop starting new work; finish or park the
   current step, write the handoff, then run claude-autopilot request
@@ -437,7 +437,8 @@ continue message, and on a limit failure):
 - The current account is **exhausted** when either window is ≥
   `QUOTA_WARN_AT` in its latest counted snapshot, or a `rate_limit` failure
   happened on it since the last reset (cleared by the end of a limit wait
-  for it, or a counted snapshot with every window below `QUOTA_WARN_AT`).
+  for it or a completed turn on it: a limit outside the two windows leaves
+  the snapshot's figures low, so they cannot clear it).
 - While an account check runs (cswap children, the lock awaited) nothing
   is typed; requests are answered as usual and their flow waits for it.
 - Not exhausted → nothing.
@@ -694,6 +695,7 @@ Tests are named when the milestone that builds them opens.
   `no_computable_reset_is_a_failure_and_no_action`,
   `quota_notice_per_key_held_and_cleared_on_compaction`,
   `snapshots_after_a_switch_count_once_the_new_account_shows`,
+  `a_rate_limit_failure_exhausts_until_a_turn_completes`,
   `a_switch_by_someone_else_is_noticed_at_the_account_check`,
   `account_check_after_a_typed_compaction_before_the_continue`,
   `a_limit_wait_holds_the_wake_of_a_then_wait`,

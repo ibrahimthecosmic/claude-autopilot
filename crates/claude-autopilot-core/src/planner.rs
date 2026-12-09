@@ -4,14 +4,16 @@
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
 //! Typing and the compaction flow live in `typing`, notices in `notices`,
-//! waits in `waits`.
+//! waits in `waits`, usage limits in `limits`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
+mod limits;
 mod notices;
 mod typing;
 mod waits;
 
+pub use limits::Cswap;
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
     COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
@@ -113,6 +115,9 @@ pub enum Input {
     PidExited(i32),
     /// A watched path appeared.
     FileAppeared(String),
+    /// A cswap command finished: its stdout, or why it failed (an exit
+    /// status, a kill, too much output).
+    Cswap(Cswap, Result<String, String>),
 }
 
 /// What the planner asks the wrapper to do.
@@ -130,6 +135,8 @@ pub enum Action {
     Watch(Watch),
     /// Stop every watch.
     Unwatch,
+    /// Run a cswap command; its result comes back as [`Input::Cswap`].
+    Cswap(Cswap),
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -170,6 +177,7 @@ pub struct Planner {
     notices: Vec<notices::Notice>,
     context_step: Option<u64>,
     wait: Option<waits::Wait>,
+    limits: limits::Limits,
 }
 
 impl Default for Planner {
@@ -218,6 +226,7 @@ impl Planner {
             notices: Vec::new(),
             context_step: None,
             wait: None,
+            limits: limits::Limits::default(),
         }
     }
 
@@ -300,6 +309,7 @@ impl Planner {
             Input::Wall(wall) => self.on_wall(wall, now, &mut out),
             Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
             Input::FileAppeared(path) => self.on_file(&path, &mut out),
+            Input::Cswap(cmd, result) => self.on_cswap(cmd, result, &mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -316,6 +326,7 @@ impl Planner {
         json!({
             "state": state,
             "session_id": self.session_id,
+            "account": self.limits.account,
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
@@ -369,6 +380,7 @@ impl Planner {
         }
         out.push(Action::Log(format!("request accepted: {}", c.summary())));
         self.clear_notice(notices::Kind::Context, "the compact request arrived", out);
+        self.clear_notice(notices::Kind::Quota, "the compact request arrived", out);
         let mut msg = String::new();
         if let Some(old) = self.pending.replace(c) {
             out.push(Action::Log(format!("request replaced: {}", old.summary())));
@@ -467,13 +479,20 @@ impl Planner {
                         "turn ended with work in flight: {background_tasks} background tasks, {session_crons} session crons"
                     )));
                 }
+                self.limits_turn_ended(true, out);
                 if self.block_stop(*stop_hook_active, now, out) {
                     self.busy(now, "Stop blocked with a notice", out);
                 } else {
                     self.settle(now, "Stop", out);
                 }
             }
-            HookKind::StopFailure { .. } => self.settle(now, "StopFailure", out),
+            HookKind::StopFailure { error } => {
+                self.limits_turn_ended(false, out);
+                if error == "rate_limit" {
+                    self.rate_limit_hit(out);
+                }
+                self.settle(now, "StopFailure", out);
+            }
             HookKind::Notification { notification_type } if notification_type == "idle_prompt" => {
                 self.settle(now, "idle_prompt", out);
             }
@@ -572,6 +591,7 @@ impl Planner {
             }
         }
         self.check_context(&s, out);
+        self.check_quota(&s, out);
         self.snapshot = Some(s);
     }
 

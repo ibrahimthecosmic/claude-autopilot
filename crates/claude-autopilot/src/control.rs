@@ -396,6 +396,10 @@ impl Control {
                         .line(&format!("{e}; the timeout still ends the wait")),
                 },
                 Action::Unwatch => self.watches.clear(),
+                Action::Cswap(c) => self.log.line(&format!(
+                    "cswap {} not run: this build runs no cswap commands",
+                    c.args().join(" ")
+                )),
             }
         }
         if rearm {

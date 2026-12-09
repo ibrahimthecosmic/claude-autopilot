@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T3: the quota notice and exhaustion (core).
+1. M4 T4: the account check in the planner (core).
 
 ## Waiting on the user
 
