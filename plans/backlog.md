@@ -1,6 +1,6 @@
 # Backlog
 
-**Max item: B3**: the highest number ever assigned. A new item takes the
+**Max item: B4**: the highest number ever assigned. A new item takes the
 next number and updates this line in the same edit. Numbers are never reused.
 
 Open questions, gaps, friction, bugs and ideas that are not milestone tasks.
@@ -51,5 +51,16 @@ session's transcript (`transcript_path`) after the deadline; if its last
 user entry is older than the typing and does not hold the text, retype
 once. Needs a probe of the transcript format first; retype only on a
 positive "not received", never on a parse failure.
+
+### B4 · The wrapper answering the account-move dialog, live
+
+The wrapper's answer to Claude Code's account-move dialog (D20) is proven
+end to end with the fake claude, and live only by the T7a probe pressing
+the same keys: by the M4 live run, pair 4 → 1 was approved, so no dialog
+showed. **Candidate resolution:** at M5's live check, a `live-check
+switch` run to an unapproved pair (the user approves the target account
+first: a switch moves all their sessions), expecting the log lines
+"account-move dialog shown" … "Enter on \"Continue\"" and the held message
+submitted.
 
 ## Parked

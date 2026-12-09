@@ -63,6 +63,32 @@ the entry to a pointer.
   `end_compaction`, test `the_compacts_own_prompt_id_is_no_turn`); found
   only by the M3 live check.
 
+## The screen grid must be checked against a real long capture [1]
+
+- Mechanism: `core::screen` skips every sequence it does not model, so a
+  missing one (a scroll region, an insert-lines) fails no unit test; the
+  grid only drifts, over a long session, and the account-move dialog then
+  goes unmatched (safely, but unanswered).
+- Guard: a change to `crates/claude-autopilot-core/src/screen.rs` is
+  checked by replaying a real `scripts/live-check` capture
+  (`$TMPDIR/claude-autopilot-live/pty.out`, many turns, a `/compact`)
+  through `Screen` in a scratch test and reading the final grid; it must
+  match the terminal. Count the capture's CSI finals first: one the model
+  skips is the first suspect. Captures hold emails: never commit one.
+- Example: Claude Code scrolls its transcript with `DECSTBM` + `SU`;
+  found by replaying the M4 live switch capture.
+
+## live-check prompts never forbid what a later step asks for [1]
+
+- Mechanism: Claude, and Claude Code's auto-mode classifier, both honour
+  an earlier "do not touch X" over a later task that needs X, so the
+  later step is blocked ("Destructive or Unwanted Actions") and the check
+  fails for a reason that is not the wrapper's.
+- Guard: a `scripts/live-check` prompt names only what to do now; a
+  task file says the user asks for it.
+- Example: the switch phase's "do not touch notes.txt" before a handoff
+  asking to append to notes.txt (M4 T7 first rerun).
+
 ## Tests never touch the user's directories [1]
 
 - Mechanism: the wrapper writes its log under `XDG_STATE_HOME` (else

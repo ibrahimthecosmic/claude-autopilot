@@ -22,9 +22,13 @@ truth, statuses). Template: `specs/TEMPLATE.md`.
    names its benchmark; a security control names its test.
 7. The header's `Code:` line names the crates or modules that implement it,
    and those modules' headers cite the spec back.
-8. A decision that crosses specs goes in `plans/decisions.md`, and in the
+8. A claim in Interactions about an external tool's behaviour (Claude
+   Code, cswap, the OS) names the probe that showed it and the version
+   probed, or says "unverified"; an unverified claim the design builds on
+   gets a probe task at milestone open, before the code that relies on it.
+9. A decision that crosses specs goes in `plans/decisions.md`, and in the
    README's single-sources table if it creates one.
-9. `scripts/check-agent-docs` (paths, cited sections, index).
+10. `scripts/check-agent-docs` (paths, cited sections, index).
 
 ## Review before Accepted
 

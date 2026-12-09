@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D20**. Newest first. Grep, never read whole:
+**Max: D21**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,23 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D21 · 2026-12-09 · M4 lessons: probe external claims, replay captures, consistent live prompts
+
+**Decision.** Three rules: the `spec` skill requires an Interactions claim
+about an external tool to name its probe and version or be marked
+unverified, with a probe task at milestone open; the `pitfalls` skill
+gains "the screen grid must be checked against a real long capture" and
+"live-check prompts never forbid what a later step asks for". **Why.**
+M4's spec built on "a switch takes effect on the next message", the
+user's observation, never probed; the account-move dialog surfaced only
+in the live run and cost two tasks. The screen model's missing scroll
+region failed no test and showed only in a replay. A contradictory
+prompt failed a live check for a reason not the wrapper's. **Rejected.**
+A rule in `AGENTS.md` (these govern specs and live checks, not every
+task); committing a capture as a test fixture (it holds the user's
+emails). **Source.** User, 2026-12-09, M4 lessons: "Select what you
+recommend".
 
 ## D20 · 2026-12-09 · The wrapper answers Claude Code's account-move dialog
 
