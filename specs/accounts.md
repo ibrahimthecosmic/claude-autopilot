@@ -224,9 +224,11 @@ starts a session, like the client subcommands (`specs/autopilot.md`
 
 ### `status`
 
-`status` and `status --json` add the policy in force (none, valid with
-its read time, last good with the rejection reason, broken) and the
-current account's mode, rank and threshold.
+`status` and `status --json` add the policy in force (none, valid, last
+good with the rejection reason, broken: `policy.state`,
+`policy.rejected`) and the current account's email, mode, rank and
+threshold (`policy.current`). When the file was read is in the log, one
+line per read.
 
 ### Changes to `specs/autopilot.md` on implementation
 
@@ -238,9 +240,9 @@ Made in the commit that implements them:
 - "Real binary and pass-through": `accounts` beside the client
   subcommands.
 - "Configuration": `QUOTA_WARN_AT` is the base default, overridden per
-  account here; the policy file named.
+  account here; the policy file named (done, M6 T5).
 - "Interactions", cswap: `cswap status --json` `email` (probed with cswap
-  0.3.2).
+  0.3.2) (done, M6 T5).
 - Glossary (`specs/README.md`): exhausted / available use the account's
   threshold; new terms below (done, M6 T4).
 

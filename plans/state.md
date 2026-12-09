@@ -14,7 +14,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M6: T5 (the wrapper reads and watches the policy file) next.
+- M6: T6 (`accounts --list`) next.
 
 ## Next
 

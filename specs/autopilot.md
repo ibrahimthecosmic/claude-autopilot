@@ -645,7 +645,7 @@ and `CLAUDE_AUTOPILOT_CLAUDE`).
 | --- | ------- | ------- |
 | `HANDOFF_AT` | `.claude/aw/config` if present, else `350k` | context notice threshold: tokens or a percent of `CONTEXT_WINDOW`; clamped to 85% of the session's window |
 | `CONTEXT_WINDOW` | aw config, else `1000000` | window size for percentages |
-| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted |
+| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted; the base default, which the account policy file can override per account or for all (`specs/accounts.md` "The policy file") |
 | `RESET_MARGIN` | `5m` | wait past a reset before continuing |
 | `IDLE_GUARD` | `30s` | no typing within this long after a user key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn before powering off |
@@ -697,8 +697,9 @@ and `CLAUDE_AUTOPILOT_CLAUDE`).
 ## Interactions
 
 - cswap: `cswap list --json` (schemaVersion 1: `accounts[].number`,
-  `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
-  `cswap status --json --offline`, `cswap switch <n>`, which takes effect on
+  `email`, `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
+  `cswap status --json --offline` (`activeAccountNumber`, `email`: probed
+  with cswap 0.3.2, 2026-12-10), `cswap switch <n>`, which takes effect on
   the next message without a restart, behind the account-move dialog for
   a pair not yet approved ("Limits"; probed live with Claude Code 2.1.340
   in M4).

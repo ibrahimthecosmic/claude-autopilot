@@ -1,10 +1,11 @@
 //! The control channel inside the wrapper's loop: the control socket and its connections, the planner, its timers and the log.
 //!
 //! Everything here is non-blocking and driven by the relay's `poll`: the
-//! listener, a timerfd on `CLOCK_BOOTTIME`, the wait's watches, a running
-//! cswap command and each open connection are polled with the terminal
-//! and the pty.
-//! Spec: specs/autopilot.md "Processes and channels", "Clocks".
+//! listener, a timerfd on `CLOCK_BOOTTIME`, the policy file's watch, the
+//! wait's watches, a running cswap command and each open connection are
+//! polled with the terminal and the pty.
+//! Spec: specs/autopilot.md "Processes and channels", "Clocks";
+//! specs/accounts.md "Reading it in the wrapper".
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,9 +17,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use claude_autopilot_core::config::{self, Config};
+use claude_autopilot_core::config;
 use claude_autopilot_core::keys;
 use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer, Watch};
+use claude_autopilot_core::policy::PolicyRead;
 use claude_autopilot_core::protocol::{Event, MAX_LINE, Message, Reply, Request};
 use claude_autopilot_core::screen::Screen;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
@@ -26,8 +28,10 @@ use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
 };
 
+use crate::config_file;
 use crate::cswap::{Done, Job, Running, SwitchLock};
 use crate::log::Log;
+use crate::policy_file::{self, PolicyWatch};
 use crate::runtime;
 use crate::settings;
 use crate::watch::{Fired, Watches};
@@ -103,6 +107,11 @@ pub struct Control {
     screen: Screen,
     cwd: String,
     settings_file: Option<PathBuf>,
+    /// The policy file's path (`None`: no home to find it in).
+    policy_path: Option<PathBuf>,
+    policy_watch: Option<PolicyWatch>,
+    /// What the policy file read last, so the planner hears only of changes.
+    policy_last: Option<PolicyRead>,
 }
 
 impl Control {
@@ -130,7 +139,7 @@ impl Control {
             real.display()
         ));
         log.line(&format!("cwd {cwd}"));
-        let mut config = load_config(Path::new(&cwd), &mut log);
+        let mut config = config_file::load(Path::new(&cwd), &mut log);
         let cswap = config.cswap.clone();
         if allow_poweroff {
             config.poweroff = true;
@@ -187,7 +196,12 @@ impl Control {
                     screen: Screen::new(24, 80),
                     cwd,
                     settings_file: None,
+                    policy_path: policy_file::path(),
+                    policy_watch: None,
+                    policy_last: None,
                 };
+                c.watch_policy();
+                c.reload_policy();
                 let actions = c.planner.start();
                 c.perform(actions);
                 Some(c)
@@ -216,15 +230,56 @@ impl Control {
         Some(p)
     }
 
+    /// Starts the policy file's watch; a failure is logged and the policy
+    /// read now stays until the wrapper exits.
+    fn watch_policy(&mut self) {
+        let Some(path) = self.policy_path.clone() else {
+            self.log
+                .line("account policy: no HOME or XDG_CONFIG_HOME, no policy file");
+            return;
+        };
+        match PolicyWatch::new(&path) {
+            Ok(w) => {
+                self.log.line(&format!(
+                    "account policy file {}: {}",
+                    path.display(),
+                    w.describe()
+                ));
+                self.policy_watch = Some(w);
+            }
+            Err(e) => self.log.line(&format!(
+                "account policy file {}: {e}; changes need a restart",
+                path.display()
+            )),
+        }
+    }
+
+    /// Reads the policy file; the planner hears of it when it differs from
+    /// the last read.
+    fn reload_policy(&mut self) {
+        let Some(path) = &self.policy_path else {
+            return;
+        };
+        let read = policy_file::read(path);
+        if self.policy_last.as_ref() == Some(&read) {
+            return;
+        }
+        self.policy_last = Some(read.clone());
+        self.apply(Input::Policy(read));
+    }
+
     fn accepting(&self) -> bool {
         self.conns.len() < MAX_CONNS
     }
 
     /// The descriptors to poll for input, in the order [`Self::on_ready`]
-    /// expects them: the timer, the listener (while there is room), the
-    /// wait's watches, then each connection.
+    /// expects them: the timer, the policy file's watch, the listener
+    /// (while there is room), the wait's watches, then each connection.
     pub fn poll_fds(&self) -> Vec<BorrowedFd<'_>> {
         let mut v = vec![self.timer.as_fd()];
+        if let Some(w) = &self.policy_watch {
+            v.push(w.poll_fd());
+        }
         if self.accepting() {
             v.push(self.listener.as_fd());
         }
@@ -258,6 +313,7 @@ impl Control {
         let accepting = self.accepting();
         let mut it = ready.iter().copied();
         let timer_ready = it.next().unwrap_or(false);
+        let policy_ready = self.policy_watch.is_some() && it.next().unwrap_or(false);
         let listener_ready = accepting && it.next().unwrap_or(false);
         let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
         let running_fds = self.running.as_ref().map_or(0, |r| r.poll_fds().len());
@@ -268,6 +324,19 @@ impl Control {
 
         if timer_ready {
             self.on_timer();
+        }
+        if policy_ready && let Some(w) = &mut self.policy_watch {
+            let (changed, err) = w.on_ready();
+            let now = w.describe();
+            if let Some(e) = err {
+                self.log.line(&format!("account policy file: {e}"));
+            } else if changed {
+                self.log
+                    .line(&format!("account policy file changed: {now}"));
+            }
+            if changed {
+                self.reload_policy();
+            }
         }
         for f in self.watches.on_ready(&watch_ready) {
             self.fired(f);
@@ -697,8 +766,6 @@ fn read_conn(c: &mut Conn) -> ReadOutcome {
     }
 }
 
-/// The configuration from the environment, the user's config file and
-/// the project's `.claude/aw/config`; each value logged with its source.
 /// The planner's input for a finished child.
 fn input_of((job, result): Done) -> Input {
     match job {
@@ -706,37 +773,6 @@ fn input_of((job, result): Done) -> Input {
         Job::Logind => Input::Logind(result),
         Job::PowerOff => Input::PoweredOff(result.map(|_| ())),
     }
-}
-
-fn load_config(cwd: &Path, log: &mut Log) -> Config {
-    let user_path = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|d| d.join("claude-autopilot/config"));
-    let mut read = |path: Option<PathBuf>| -> Option<String> {
-        let path = path?;
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => {
-                log.line(&format!("config {} unreadable: {e}", path.display()));
-                None
-            }
-        }
-    };
-    let user = read(user_path);
-    let aw = read(Some(cwd.join(".claude/aw/config")));
-    let env = |k: &str| std::env::var(k).ok();
-    let (cfg, lines) = config::read(&config::Sources {
-        env: Some(&env),
-        user_file: user.as_deref(),
-        aw_file: aw.as_deref(),
-    });
-    for l in lines {
-        log.line(&l);
-    }
-    cfg
 }
 
 #[cfg(test)]

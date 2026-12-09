@@ -41,7 +41,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   `a_rejected_file_keeps_the_last_good_policy`,
   `a_broken_policy_at_start_never_switches` pass; touches
   `claude-autopilot-core` (`planner`)
-- [ ] T5 The wrapper: read the policy file at start, watch it with
+- [x] T5 The wrapper: read the policy file at start, watch it with
   inotify, feed the planner; `status` shows the policy;
   `specs/autopilot.md` "Configuration" and "Interactions" changed — done
   when `it::accounts` `a_saved_policy_is_applied_by_a_running_wrapper`
