@@ -82,7 +82,11 @@ impl Planner {
     /// Types the next thing due when every typing rule holds; otherwise arms
     /// a re-check for when the time rules will (I2).
     pub(super) fn try_type(&mut self, now: Duration, out: &mut Vec<Action>) {
-        if self.typing.is_some() || self.awaiting.is_some() || self.state != TurnState::Idle {
+        if self.typing.is_some()
+            || self.awaiting.is_some()
+            || self.state != TurnState::Idle
+            || self.limits_hold()
+        {
             return;
         }
         let what = if let Some(m) = &self.next_message {
@@ -293,6 +297,9 @@ impl Planner {
                 }
                 Then::Wait => self.arm_wait(req, now, out),
             }
+            // Holds what was just queued until it is done (D4: compact on
+            // the old account, then switch).
+            self.account_check("after the compaction", now, out);
         }
         if c.auto && c.from == TurnState::Busy {
             self.go(TurnState::Busy, why, out);

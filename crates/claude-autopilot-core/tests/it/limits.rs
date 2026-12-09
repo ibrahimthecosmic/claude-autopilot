@@ -362,3 +362,415 @@ fn a_rate_limit_failure_exhausts_until_a_turn_completes() {
     p.on_event(ev("Stop", &json!({"stop_hook_active": false})), T);
     assert!(!p.exhausted());
 }
+
+// The account check.
+
+use claude_autopilot_core::planner::{
+    Action, CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SETTLE, SWITCH_MAX, Timer, TurnState, Watch,
+    continue_message,
+};
+use claude_autopilot_core::request::Compact;
+
+use crate::support::{timer, written};
+
+/// A planner on account 4 with a 5-hour window at 95%, and what it typed.
+struct Run {
+    p: Planner,
+    now: Duration,
+    typed: Vec<u8>,
+    actions: Vec<Action>,
+}
+
+impl Run {
+    fn new() -> Self {
+        let mut p = account_planner(4);
+        usage(&mut p, "p1", 95.0, 10.0, T);
+        Run {
+            p,
+            now: T,
+            typed: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, input: Input) -> Vec<Action> {
+        let a = self.p.on_event(input, self.now);
+        self.typed.extend(written(&a));
+        self.actions.extend(a.clone());
+        a
+    }
+
+    fn after(&mut self, d: Duration) -> &mut Self {
+        self.now += d;
+        self
+    }
+
+    fn typed(&self) -> String {
+        String::from_utf8(self.typed.clone()).expect("text")
+    }
+
+    /// Runs `c` through its `/compact` to `PostCompact`; returns the actions of the end.
+    fn compact(&mut self, c: Compact) -> Vec<Action> {
+        self.feed(Input::Request(Request::Compact(c)));
+        self.after(Duration::from_millis(500))
+            .feed(Input::Timer(Timer::Enter));
+        assert_eq!(self.p.state(), TurnState::Compacting);
+        self.after(Duration::from_secs(1)).feed(ev(
+            "PreCompact",
+            &json!({"trigger": "manual", "custom_instructions": null}),
+        ));
+        self.after(Duration::from_secs(5))
+            .feed(ev("PostCompact", &json!({"trigger": "manual"})))
+    }
+
+    /// Settles to Idle and lets the typing rules pass; returns what was typed then.
+    fn idle(&mut self) -> String {
+        let before = self.typed.len();
+        self.after(SETTLE).feed(Input::Timer(Timer::Settle));
+        self.feed(Input::Timer(Timer::Type));
+        self.after(Duration::from_millis(500))
+            .feed(Input::Timer(Timer::Enter));
+        String::from_utf8(self.typed[before..].to_vec()).expect("text")
+    }
+
+    /// Claude Code receives the typed continue message, and the turn ends
+    /// without completing (a failure that is only logged).
+    fn turn_fails(&mut self) {
+        self.feed(ev(
+            "UserPromptSubmit",
+            &json!({"prompt": continue_message(None)}),
+        ));
+        self.feed(ev("StopFailure", &json!({"error": "billing_error"})));
+        self.after(SETTLE).feed(Input::Timer(Timer::Settle));
+    }
+
+    /// Like `turn_fails`, but the turn completes, its status line showing
+    /// the 5-hour window at `five` (under `prompt`, before and after `Stop`).
+    fn turn_completes(&mut self, prompt: &str, five: f64) {
+        self.feed(ev(
+            "UserPromptSubmit",
+            &json!({"prompt": continue_message(None)}),
+        ));
+        usage(&mut self.p, prompt, five, 10.0, self.now);
+        self.feed(ev("Stop", &json!({"stop_hook_active": false})));
+        usage(&mut self.p, prompt, five, 10.0, self.now);
+        self.after(SETTLE).feed(Input::Timer(Timer::Settle));
+    }
+
+    fn cswap(&mut self, cmd: Cswap, out: Result<String, String>) -> Vec<Action> {
+        self.feed(Input::Cswap(cmd, out))
+    }
+
+    fn status(&mut self, n: u64) -> Vec<Action> {
+        let out = json!({"schemaVersion": 1, "activeAccountNumber": n}).to_string();
+        self.cswap(Cswap::Status, Ok(out))
+    }
+
+    fn list(&mut self, accounts: &[Value]) -> Vec<Action> {
+        let out = json!({"schemaVersion": 1, "activeAccountNumber": 4, "accounts": accounts});
+        self.cswap(Cswap::List, Ok(out.to_string()))
+    }
+
+    fn failures(&self) -> Vec<String> {
+        self.p.failures().into_iter().map(str::to_owned).collect()
+    }
+}
+
+fn has(a: &[Action], want: &Action) -> bool {
+    a.contains(want)
+}
+
+#[test]
+fn account_check_after_a_typed_compaction_before_the_continue() {
+    let mut r = Run::new();
+    let end = r.compact(compact(Then::Continue));
+    // Compact first on the old account, then the check: lock, status, list, switch.
+    assert!(has(&end, &Action::Lock), "{end:?}");
+    assert_eq!(r.idle(), "", "nothing typed while the check runs");
+    assert!(has(
+        &r.feed(Input::Locked(true)),
+        &Action::Cswap(Cswap::Status)
+    ));
+    assert!(has(&r.status(4), &Action::Cswap(Cswap::List)));
+    let a = r.list(&[
+        acct(1, "ok", (10.0, Some(SOON)), (50.0, Some(LATER))),
+        acct(4, "ok", (95.0, Some(SOON)), (10.0, Some(LATER))),
+    ]);
+    assert!(has(&a, &Action::Cswap(Cswap::Switch(1))), "{a:?}");
+    assert_eq!(r.idle(), "");
+    let a = r.cswap(Cswap::Switch(1), Ok(String::new()));
+    assert!(has(&a, &Action::Unlock));
+    assert_eq!(r.p.account(), Some(1));
+    assert!(!r.p.exhausted(), "nothing counted for the new account yet");
+    // Now the continue message, once.
+    r.feed(Input::Timer(Timer::Type));
+    r.after(Duration::from_millis(500))
+        .feed(Input::Timer(Timer::Enter));
+    assert_eq!(r.typed(), format!("/compact\r{}\r", continue_message(None)));
+    assert_eq!(r.p.status_json()["account"], 1);
+
+    // Not exhausted: no check, the continue at once.
+    let mut p = account_planner(4);
+    usage(&mut p, "p1", 50.0, 10.0, T);
+    let mut r = Run {
+        p,
+        now: T,
+        typed: Vec::new(),
+        actions: Vec::new(),
+    };
+    let end = r.compact(compact(Then::Continue));
+    assert!(!has(&end, &Action::Lock));
+    assert!(r.idle().starts_with("Autopilot: compaction done."));
+}
+
+#[test]
+fn a_switch_by_someone_else_is_noticed_at_the_account_check() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    let a = r.status(2);
+    assert!(
+        logs(&a).contains(&"account switched from 4 to 2, not by this wrapper"),
+        "{a:?}"
+    );
+    // What was exhausted was account 4: no list, no switch, the lock released.
+    assert!(
+        has(&a, &Action::Unlock) && !has(&a, &Action::Cswap(Cswap::List)),
+        "{a:?}"
+    );
+    assert!(r.idle().starts_with("Autopilot: compaction done."));
+}
+
+#[test]
+fn no_account_available_waits_then_continues() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    // Account 1 frees at SOON, the current one (from its snapshot) at SOON too: stay.
+    let a = r.list(&[
+        acct(1, "ok", (95.0, Some(SOON + 60)), (10.0, None)),
+        acct(4, "ok", (95.0, Some(SOON)), (10.0, None)),
+    ]);
+    assert!(has(&a, &Action::Unlock), "{a:?}");
+    assert!(has(&a, &Action::SetTimer(Timer::Wall, r.now)));
+    assert_eq!(r.p.status_json()["limit_wait"], SOON + 300);
+    assert_eq!(r.idle(), "");
+    assert_eq!(r.p.status_json()["state"], "Waiting");
+    // The wall clock: before the end, read again within a minute.
+    let a = r.feed(Input::Wall(SOON + 299));
+    assert_eq!(timer(&a, Timer::Wall), Some(r.now + Duration::from_secs(1)));
+    assert_eq!(r.idle(), "");
+    let before = r.typed.len();
+    r.feed(Input::Wall(SOON + 300));
+    r.idle();
+    assert!(r.typed()[before..].starts_with("Autopilot: compaction done."));
+
+    // With a switch first when another account frees earlier.
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    let a = r.list(&[
+        acct(1, "ok", (95.0, Some(SOON - 60)), (10.0, None)),
+        acct(4, "ok", (95.0, Some(SOON)), (10.0, None)),
+    ]);
+    assert!(has(&a, &Action::Cswap(Cswap::Switch(1))), "{a:?}");
+    r.cswap(Cswap::Switch(1), Ok(String::new()));
+    assert_eq!(r.p.status_json()["limit_wait"], SOON - 60 + 300);
+}
+
+#[test]
+fn no_computable_reset_ends_the_check_with_a_failure_notice() {
+    // The snapshot's 5-hour window past the threshold has no reset.
+    let mut p = account_planner(4);
+    let v = json!({"session_id": "s", "prompt_id": "p1", "rate_limits": {
+        "five_hour": {"used_percentage": 95.0, "resets_at": null}}});
+    p.on_event(Input::Snapshot(Snapshot::from_json(&v)), T);
+    let mut r = Run {
+        p,
+        now: T,
+        typed: Vec::new(),
+        actions: Vec::new(),
+    };
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    let a = r.list(&[acct(1, "ok", (95.0, None), (10.0, None))]);
+    assert!(
+        has(&a, &Action::Unlock) && !a.iter().any(|x| matches!(x, Action::Cswap(_))),
+        "{a:?}"
+    );
+    assert!(
+        r.failures()
+            .iter()
+            .any(|f| f.contains("no account has quota left")),
+        "{:?}",
+        r.failures()
+    );
+    // The continue is still typed: Claude goes on until the limit stops it.
+    assert!(r.idle().starts_with("Autopilot: compaction done."));
+}
+
+#[test]
+fn a_limit_wait_holds_the_wake_of_a_then_wait() {
+    let mut r = Run::new();
+    let mut c = compact(Then::Wait);
+    c.wait_pid = Some(77);
+    r.compact(c);
+    assert!(r.actions.contains(&Action::Watch(Watch::Pid(77))));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    r.list(&[acct(4, "ok", (95.0, Some(SOON)), (10.0, None))]);
+    r.feed(Input::PidExited(77));
+    assert_eq!(r.idle(), "", "the limit wait holds the wake");
+    let before = r.typed.len();
+    r.feed(Input::Wall(SOON + 300));
+    r.idle();
+    assert_eq!(
+        &r.typed()[before..],
+        "Autopilot: pid 77 exited. Continue the task.\r"
+    );
+}
+
+#[test]
+fn at_most_6_switches_an_hour_and_3_cycles() {
+    // Switches: six succeed within the hour, the seventh is refused.
+    let mut r = Run::new();
+    for i in 0..=SWITCH_MAX {
+        let to = if i % 2 == 0 { 1 } else { 4 };
+        r.compact(compact(Then::Continue));
+        r.feed(Input::Locked(true));
+        r.status(if i % 2 == 0 { 4 } else { 1 });
+        let a = r.list(&[acct(to, "ok", (10.0, None), (10.0, None))]);
+        if i < SWITCH_MAX {
+            assert!(
+                has(&a, &Action::Cswap(Cswap::Switch(to))),
+                "switch {i}: {a:?}"
+            );
+            r.cswap(Cswap::Switch(to), Ok(String::new()));
+            r.idle();
+            // Exhausted again on the new account.
+            r.turn_completes(&format!("q{i}"), 95.0);
+            r.after(Duration::from_mins(5));
+        } else {
+            assert!(
+                !a.iter()
+                    .any(|x| matches!(x, Action::Cswap(Cswap::Switch(_)))),
+                "{a:?}"
+            );
+            assert!(has(&a, &Action::Unlock));
+            assert!(
+                r.failures()
+                    .iter()
+                    .any(|f| f.contains("6 account switches within an hour")),
+                "{:?}",
+                r.failures()
+            );
+        }
+    }
+
+    // Cycles: exhausted at each check with no completed turn in between.
+    let mut r = Run::new();
+    for i in 1..=u64::from(CYCLE_MAX) + 1 {
+        r.compact(compact(Then::Continue));
+        if i <= u64::from(CYCLE_MAX) {
+            assert!(r.actions.ends_with(&[Action::Lock]) || has(&r.actions, &Action::Lock));
+            r.feed(Input::Locked(true));
+            r.status(4);
+            r.list(&[acct(4, "ok", (95.0, Some(SOON)), (10.0, None))]);
+            r.feed(Input::Wall(SOON + 300));
+            r.idle();
+            r.turn_fails();
+            r.actions.clear();
+        } else {
+            assert!(!has(&r.actions, &Action::Lock), "{:?}", r.actions);
+            assert!(
+                r.failures().iter().any(|f| f.contains("limit cycles")),
+                "{:?}",
+                r.failures()
+            );
+        }
+    }
+    // A completed turn: acting on limits again.
+    r.idle();
+    r.turn_completes("z", 95.0);
+    r.actions.clear();
+    r.compact(compact(Then::Continue));
+    assert!(has(&r.actions, &Action::Lock));
+}
+
+#[test]
+fn a_held_lock_is_retried_then_given_up() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    let a = r.feed(Input::Locked(false));
+    assert_eq!(timer(&a, Timer::Lock), Some(r.now + LOCK_RETRY));
+    assert!(has(
+        &r.after(LOCK_RETRY).feed(Input::Timer(Timer::Lock)),
+        &Action::Lock
+    ));
+    r.after(LOCK_WAIT).feed(Input::Locked(false));
+    assert!(
+        r.failures().iter().any(|f| f.contains("switch lock")),
+        "{:?}",
+        r.failures()
+    );
+    assert!(r.idle().starts_with("Autopilot: compaction done."));
+}
+
+#[test]
+fn authentication_failure_after_a_switch_switches_back() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    r.list(&[acct(1, "ok", (10.0, None), (10.0, None))]);
+    r.cswap(Cswap::Switch(1), Ok(String::new()));
+    r.idle();
+    r.feed(ev(
+        "UserPromptSubmit",
+        &json!({"prompt": continue_message(None)}),
+    ));
+    let a = r.feed(ev(
+        "StopFailure",
+        &json!({"error": "authentication_failed"}),
+    ));
+    assert!(has(&a, &Action::Lock), "{a:?}");
+    let a = r.feed(Input::Locked(true));
+    assert!(
+        has(&a, &Action::Cswap(Cswap::Switch(4))),
+        "straight back: {a:?}"
+    );
+    r.cswap(Cswap::Switch(4), Ok(String::new()));
+    assert_eq!(r.p.account(), Some(4));
+    assert!(
+        r.failures()
+            .iter()
+            .any(|f| f.contains("authentication failed")),
+        "{:?}",
+        r.failures()
+    );
+    // Once back, another authentication failure is only logged.
+    let a = r.feed(ev(
+        "StopFailure",
+        &json!({"error": "authentication_failed"}),
+    ));
+    assert!(!has(&a, &Action::Lock));
+}
+
+#[test]
+fn cancel_ends_a_limit_wait() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.feed(Input::Locked(true));
+    r.status(4);
+    r.list(&[acct(4, "ok", (95.0, Some(SOON)), (10.0, None))]);
+    let reply = request(&mut r.p, Request::Cancel, r.now);
+    assert!(
+        format!("{reply:?}").contains("the limit wait until"),
+        "{reply:?}"
+    );
+    assert_eq!(r.p.status_json()["limit_wait"], Value::Null);
+    assert_eq!(r.idle(), "", "the continue is not typed");
+}

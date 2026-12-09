@@ -8,11 +8,13 @@
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
+mod check;
 mod limits;
 mod notices;
 mod typing;
 mod waits;
 
+pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
 pub use limits::Cswap;
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
@@ -83,6 +85,8 @@ pub enum Timer {
     CompactCap,
     /// Read the wall clock: the wrapper answers with [`Input::Wall`].
     Wall,
+    /// Try the switch lock again.
+    Lock,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -118,6 +122,8 @@ pub enum Input {
     /// A cswap command finished: its stdout, or why it failed (an exit
     /// status, a kill, too much output).
     Cswap(Cswap, Result<String, String>),
+    /// The answer to [`Action::Lock`]: whether the switch lock was taken.
+    Locked(bool),
 }
 
 /// What the planner asks the wrapper to do.
@@ -137,6 +143,11 @@ pub enum Action {
     Unwatch,
     /// Run a cswap command; its result comes back as [`Input::Cswap`].
     Cswap(Cswap),
+    /// Try to take the per-user switch lock without blocking; the answer
+    /// comes back as [`Input::Locked`].
+    Lock,
+    /// Release the switch lock.
+    Unlock,
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -309,7 +320,9 @@ impl Planner {
             Input::Wall(wall) => self.on_wall(wall, now, &mut out),
             Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
             Input::FileAppeared(path) => self.on_file(&path, &mut out),
-            Input::Cswap(cmd, result) => self.on_cswap(cmd, result, &mut out),
+            Input::Cswap(cmd, result) => self.on_cswap(cmd, result, now, &mut out),
+            Input::Locked(taken) => self.on_locked(taken, now, &mut out),
+            Input::Timer(Timer::Lock) => self.on_lock_timer(&mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -318,7 +331,9 @@ impl Planner {
     /// The state for `status`: unknown is `null`.
     #[must_use]
     pub fn status_json(&self) -> Value {
-        let state = if self.state == TurnState::Idle && self.wait.is_some() {
+        let state = if self.state == TurnState::Idle
+            && (self.wait.is_some() || self.limit_wait_until().is_some())
+        {
             "Waiting".to_owned()
         } else {
             self.state.to_string()
@@ -332,6 +347,7 @@ impl Planner {
             "session_crons": self.session_crons,
             "request": self.pending.as_ref().map(Compact::summary),
             "wait": self.wait_summary(),
+            "limit_wait": self.limit_wait_until(),
             "notices": self.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         })
     }
@@ -346,6 +362,9 @@ impl Planner {
                     gone.push(old.summary());
                 }
                 if let Some(w) = self.disarm_wait(out) {
+                    gone.push(w);
+                }
+                if let Some(w) = self.cancel_limit_wait() {
                     gone.push(w);
                 }
                 if gone.is_empty() {
@@ -490,6 +509,17 @@ impl Planner {
                 self.limits_turn_ended(false, out);
                 if error == "rate_limit" {
                     self.rate_limit_hit(out);
+                } else if error == "authentication_failed"
+                    && let Some(from) = self.limits.switched_from.take()
+                {
+                    self.fail(
+                        &format!(
+                            "authentication failed right after the switch to account {}; switching back to {from}",
+                            self.limits.account.map_or_else(|| "?".to_owned(), |n| n.to_string())
+                        ),
+                        out,
+                    );
+                    self.switch_back(from, now, out);
                 }
                 self.settle(now, "StopFailure", out);
             }

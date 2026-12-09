@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T4: the account check in the planner (core).
+1. M4 T5: limit failure without a handoff, other failures (core).
 
 ## Waiting on the user
 

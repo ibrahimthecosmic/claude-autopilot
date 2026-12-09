@@ -79,20 +79,25 @@ impl Planner {
         Some(format!("the wait for {}", w.summary()))
     }
 
-    /// The wall clock, at the planner's request.
+    /// The wall clock, at the planner's request: ends a wait or a limit
+    /// wait that is due, and reads it again within [`WALL_CHECK`] while
+    /// one is pending.
     pub(super) fn on_wall(&mut self, wall: i64, now: Duration, out: &mut Vec<Action>) {
-        let Some(w) = &mut self.wait else {
-            return;
-        };
-        let timeout = i64::try_from(w.req.timeout.as_secs()).unwrap_or(i64::MAX);
-        let deadline = *w.deadline.get_or_insert(wall.saturating_add(timeout));
-        if wall >= deadline {
-            self.wake("the wait timed out", out);
-        } else {
-            let left = u64::try_from(deadline - wall).unwrap_or(0);
+        let mut left = self.limit_wall(wall, out);
+        if let Some(w) = &mut self.wait {
+            let timeout = i64::try_from(w.req.timeout.as_secs()).unwrap_or(i64::MAX);
+            let deadline = *w.deadline.get_or_insert(wall.saturating_add(timeout));
+            if wall >= deadline {
+                self.wake("the wait timed out", out);
+            } else {
+                let l = u64::try_from(deadline - wall).unwrap_or(0);
+                left = Some(left.map_or(l, |x| x.min(l)));
+            }
+        }
+        if let Some(l) = left {
             out.push(Action::SetTimer(
                 Timer::Wall,
-                now + WALL_CHECK.min(Duration::from_secs(left)),
+                now + WALL_CHECK.min(Duration::from_secs(l)),
             ));
         }
     }

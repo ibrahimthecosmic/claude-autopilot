@@ -63,6 +63,20 @@ pub(super) struct Limits {
     /// not cleared.
     pub(super) rate_limited: bool,
     raised: BTreeSet<(Option<i64>, Option<u64>, &'static str)>,
+    /// The running account check.
+    pub(super) check: Option<super::check::Check>,
+    /// A limit wait's end, Unix seconds.
+    pub(super) limit_wait: Option<i64>,
+    /// When the switches of the last hour were made.
+    pub(super) switches: Vec<std::time::Duration>,
+    /// Account checks that found the account exhausted since the last
+    /// completed turn.
+    pub(super) cycles: u8,
+    /// A bound was passed: no limit actions until a turn completes.
+    pub(super) stopped: bool,
+    /// The account the wrapper switched away from, until a turn completes
+    /// on the new one.
+    pub(super) switched_from: Option<u64>,
 }
 
 impl Default for Limits {
@@ -73,6 +87,12 @@ impl Default for Limits {
             counted: None,
             rate_limited: false,
             raised: BTreeSet::new(),
+            check: None,
+            limit_wait: None,
+            switches: Vec::new(),
+            cycles: 0,
+            stopped: false,
+            switched_from: None,
         }
     }
 }
@@ -99,8 +119,13 @@ impl Planner {
         &mut self,
         cmd: Cswap,
         result: Result<String, String>,
+        now: std::time::Duration,
         out: &mut Vec<Action>,
     ) {
+        if self.check_expects(cmd) {
+            self.check_result(cmd, result, now, out);
+            return;
+        }
         match cmd {
             Cswap::Status => self.on_status(result, out),
             Cswap::List | Cswap::Switch(_) => out.push(Action::Log(format!(
@@ -164,6 +189,17 @@ impl Planner {
         } = &mut self.limits.counting
         {
             *turn_ended = true;
+        }
+        if completed {
+            let l = &mut self.limits;
+            l.cycles = 0;
+            l.switched_from = None;
+            if l.stopped {
+                l.stopped = false;
+                out.push(Action::Log(
+                    "a turn completed: acting on limits again".into(),
+                ));
+            }
         }
         if completed && self.limits.rate_limited {
             self.limits.rate_limited = false;

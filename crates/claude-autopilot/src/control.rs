@@ -400,6 +400,10 @@ impl Control {
                     "cswap {} not run: this build runs no cswap commands",
                     c.args().join(" ")
                 )),
+                Action::Lock | Action::Unlock => {
+                    self.log
+                        .line("switch lock not taken: this build runs no cswap commands");
+                }
             }
         }
         if rearm {
