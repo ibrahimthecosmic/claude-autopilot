@@ -57,3 +57,42 @@ pub fn compact(then: Then) -> Compact {
 pub fn request(p: &mut Planner, r: Request, now: Duration) -> Reply {
     reply(&p.on_event(Input::Request(r), now)).clone()
 }
+
+pub fn logs(actions: &[Action]) -> Vec<&str> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Log(l) => Some(l.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every byte the actions type, in order.
+pub fn written(actions: &[Action]) -> Vec<u8> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Write(b) => Some(b.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
+/// The last deadline the actions set for `t`.
+pub fn timer(actions: &[Action], t: Timer) -> Option<Duration> {
+    actions.iter().rev().find_map(|a| match a {
+        Action::SetTimer(k, at) if *k == t => Some(*at),
+        _ => None,
+    })
+}
+
+/// What the actions' reply prints, if it is a hook's output.
+pub fn printed(actions: &[Action]) -> Option<String> {
+    actions.iter().find_map(|a| match a {
+        Action::Reply(Reply::Print(p)) => Some(p.clone()),
+        _ => None,
+    })
+}

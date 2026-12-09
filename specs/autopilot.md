@@ -271,7 +271,8 @@ starts a turn of its own (`UserPromptSubmit` with a prompt beginning
 The wrapper types only when all hold (I2): the state is Idle or Waiting;
 no event arrived in the last 3 s; the user pressed no key for
 `IDLE_GUARD`; the input line is clean; the session's Vim mode is off (the
-snapshot has no `vim` key: D11). Otherwise it waits for the next change and
+snapshot has no `vim` key: D11; before the first snapshot it counts as
+off, Claude Code's default). Otherwise it waits for the next change and
 re-checks.
 
 - **Keys** are the user's key and paste input: focus reports (`ESC [ I`,
@@ -284,6 +285,8 @@ re-checks.
   or Esc Esc (opens rewind).
 - **Typed text** is one line: control characters and newlines in it are
   replaced by spaces. The text is written, then after 500 ms `\r` (D11).
+  A user key in those 500 ms: no `\r`; the text stays due and the line
+  counts as dirty, so the next attempt clears it first.
   A typed message's `UserPromptSubmit` prompt must equal the text; a
   mismatch (a draft Ctrl-U did not fully clear) is logged with a failure
   notice. A typed `/compact` fires no `UserPromptSubmit`: its receipt is

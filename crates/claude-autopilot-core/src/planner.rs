@@ -3,8 +3,16 @@
 //! No I/O and no clock: `now` is an argument (`CLOCK_BOOTTIME` since an
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
+//! Typing and the compaction flow live in [`typing`].
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
-//! "Compaction", "Planner (core, pure)".
+//! "Planner (core, pure)".
+
+mod typing;
+
+pub use typing::{
+    COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
+    continue_message,
+};
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::field::Field;
 use crate::hook::{Hook, HookKind, Source};
 use crate::protocol::{Reply, Request};
@@ -57,6 +66,14 @@ pub enum Timer {
     Settle,
     /// The point a Busy state becomes long.
     LongBusy,
+    /// The time rules for typing may hold: check again.
+    Type,
+    /// Press Enter after typed text.
+    Enter,
+    /// A typed command's reaction is overdue.
+    Reaction,
+    /// A compaction has run too long.
+    CompactCap,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -64,6 +81,8 @@ pub enum Timer {
 pub enum Key {
     /// Esc or Ctrl-C: interrupts a running turn.
     Interrupt,
+    /// Keys ending with Enter: the input line was submitted.
+    Enter,
     /// Any other key.
     Other,
 }
@@ -92,6 +111,8 @@ pub enum Action {
     SetTimer(Timer, Duration),
     /// Answer the message being handled (at most one per input).
     Reply(Reply),
+    /// Write these bytes to the session's terminal, as typed keys.
+    Write(Vec<u8>),
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -117,6 +138,20 @@ pub struct Planner {
     session_crons: usize,
     pending: Option<Compact>,
     compaction: Option<Compaction>,
+    compacting_since: Duration,
+    config: Config,
+    last_hook_at: Duration,
+    last_key_at: Option<Duration>,
+    line_dirty: bool,
+    vim_logged: bool,
+    typing: Option<typing::Typing>,
+    awaiting: Option<typing::Awaiting>,
+    next_message: Option<String>,
+    active: Option<Compact>,
+    last_compact_typed_at: Option<Duration>,
+    handoff_line: Option<String>,
+    failures: Vec<String>,
+    waiting: Option<Compact>,
 }
 
 impl Default for Planner {
@@ -126,9 +161,16 @@ impl Default for Planner {
 }
 
 impl Planner {
-    /// A planner for a session that has not started yet.
+    /// A planner for a session that has not started yet, with the default
+    /// configuration.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_config(Config::default())
+    }
+
+    /// A planner for a session that has not started yet.
+    #[must_use]
+    pub fn with_config(config: Config) -> Self {
         Planner {
             state: TurnState::Starting,
             session_id: None,
@@ -143,6 +185,20 @@ impl Planner {
             session_crons: 0,
             pending: None,
             compaction: None,
+            compacting_since: Duration::ZERO,
+            config,
+            last_hook_at: Duration::ZERO,
+            last_key_at: None,
+            line_dirty: false,
+            vim_logged: false,
+            typing: None,
+            awaiting: None,
+            next_message: None,
+            active: None,
+            last_compact_typed_at: None,
+            handoff_line: None,
+            failures: Vec::new(),
+            waiting: None,
         }
     }
 
@@ -170,16 +226,29 @@ impl Planner {
         self.pending.as_ref()
     }
 
+    /// Failure notices not yet delivered.
+    #[must_use]
+    pub fn failures(&self) -> &[String] {
+        &self.failures
+    }
+
     /// Takes one input at `now` and returns what to do, in order.
     pub fn on_event(&mut self, input: Input, now: Duration) -> Vec<Action> {
         let mut out = Vec::new();
         match input {
             Input::Hook(h) => self.on_hook(&h, now, &mut out),
             Input::Snapshot(s) => self.on_snapshot(s, now, &mut out),
-            Input::Key(Key::Interrupt) if self.state == TurnState::Busy => {
-                self.settle(now, "interrupt key", &mut out);
+            Input::Key(k) => {
+                self.last_key_at = Some(now);
+                match k {
+                    Key::Interrupt if self.state == TurnState::Busy => {
+                        self.settle(now, "interrupt key", &mut out);
+                    }
+                    Key::Interrupt => {}
+                    Key::Enter => self.line_dirty = false,
+                    Key::Other => self.line_dirty = true,
+                }
             }
-            Input::Key(_) => {}
             Input::Timer(Timer::Settle) => {
                 if self.state == TurnState::Settling && now >= self.settle_at {
                     self.go(TurnState::Idle, "settled", &mut out);
@@ -199,7 +268,12 @@ impl Planner {
                     )));
                 }
             }
+            Input::Timer(Timer::Type) => {}
+            Input::Timer(Timer::Enter) => self.on_enter(now, &mut out),
+            Input::Timer(Timer::Reaction) => self.on_reaction_deadline(now, &mut out),
+            Input::Timer(Timer::CompactCap) => self.on_compact_cap(now, &mut out),
         }
+        self.try_type(now, &mut out);
         out
     }
 
@@ -280,10 +354,7 @@ impl Planner {
             }
             (Some(cur), _) if *cur == h.session_id => {}
             (Some(_), Some(source)) if source.adopts() => {
-                let dropped = match self.pending.take() {
-                    Some(c) => format!("dropped {}", c.summary()),
-                    None => "nothing pending to drop".into(),
-                };
+                let dropped = self.drop_pending();
                 out.push(Action::Log(format!(
                     "session {} adopted ({source}); {dropped}",
                     h.session_id
@@ -297,22 +368,34 @@ impl Planner {
                 return;
             }
         }
+        self.last_hook_at = now;
         if h.agent_id.is_some() {
             // A subagent's tool calls say nothing about the main turn.
             return;
+        }
+        match &h.kind {
+            HookKind::UserPromptSubmit { prompt, .. } => {
+                self.line_dirty = false;
+                self.on_prompt(prompt, out);
+            }
+            HookKind::SessionStart {
+                source: Source::Clear,
+            } => self.line_dirty = false,
+            HookKind::PreCompact {
+                trigger,
+                custom_instructions,
+            } => {
+                self.on_precompact(trigger, custom_instructions.as_deref(), now, out);
+                return;
+            }
+            _ => {}
         }
         if self.state == TurnState::Compacting {
             self.while_compacting(h, now, out);
             return;
         }
         match &h.kind {
-            HookKind::PreCompact { trigger, .. } => {
-                self.compaction = Some(Compaction {
-                    auto: trigger == "auto",
-                    from: self.state,
-                });
-                self.go(TurnState::Compacting, &format!("PreCompact {trigger}"), out);
-            }
+            HookKind::PreCompact { .. } => {}
             HookKind::UserPromptSubmit { .. } | HookKind::PreToolUse | HookKind::PostToolUse => {
                 self.busy(now, h.kind.name(), out);
             }
@@ -348,29 +431,52 @@ impl Planner {
         }
     }
 
-    /// Only the end of the compaction changes the state while it runs.
+    /// Only the end of the compaction, or a failure, changes the state
+    /// while it runs.
     fn while_compacting(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
-        let ended = matches!(
-            h.kind,
+        match &h.kind {
             HookKind::PostCompact
-                | HookKind::SessionStart {
-                    source: Source::Compact
-                }
-        );
-        if !ended {
-            return;
-        }
-        let c = self.compaction.take().unwrap_or(Compaction {
-            auto: false,
-            from: TurnState::Idle,
-        });
-        let why = format!("{} ends the compaction", h.kind.name());
-        match (c.auto, c.from) {
-            (true, TurnState::Busy) => {
-                self.go(TurnState::Busy, &why, out);
+            | HookKind::SessionStart {
+                source: Source::Compact,
+            } => {
+                let why = format!("{} ends the compaction", h.kind.name());
+                self.end_compaction(&why, now, out);
             }
-            _ => self.settle(now, &why, out),
+            HookKind::StopFailure { error } => {
+                self.fail_compaction(&format!("StopFailure {error}"), out);
+            }
+            _ => {}
         }
+    }
+
+    /// Drops the pending request and everything typed or due for this
+    /// conversation; says what went.
+    fn drop_pending(&mut self) -> String {
+        let mut gone = Vec::new();
+        if let Some(c) = self.pending.take() {
+            gone.push(c.summary());
+        }
+        if let Some(c) = self.active.take() {
+            gone.push(c.summary());
+        }
+        if let Some(m) = self.next_message.take() {
+            gone.push(format!("the message {m:?}"));
+        }
+        self.typing = None;
+        self.awaiting = None;
+        self.compaction = None;
+        self.failures.clear();
+        if gone.is_empty() {
+            "nothing pending to drop".into()
+        } else {
+            format!("dropped {}", gone.join(", "))
+        }
+    }
+
+    /// Logs a failure and queues its notice.
+    fn fail(&mut self, what: &str, out: &mut Vec<Action>) {
+        out.push(Action::Log(format!("failure: {what}")));
+        self.failures.push(what.to_owned());
     }
 
     fn on_snapshot(&mut self, s: Snapshot, now: Duration, out: &mut Vec<Action>) {

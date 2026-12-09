@@ -68,6 +68,8 @@ pub struct Control {
     log: Log,
     timer: OwnedFd,
     deadlines: BTreeMap<Timer, Duration>,
+    /// Bytes the planner typed, for the relay to write to the pty.
+    typed: Vec<u8>,
     cwd: String,
     settings_file: Option<PathBuf>,
 }
@@ -134,6 +136,7 @@ impl Control {
                     log,
                     timer,
                     deadlines: BTreeMap::new(),
+                    typed: Vec::new(),
                     cwd,
                     settings_file: None,
                 })
@@ -226,9 +229,17 @@ impl Control {
         let k = keys::classify(bytes);
         if k.interrupt {
             self.apply(Input::Key(Key::Interrupt));
+        }
+        if k.enter_last {
+            self.apply(Input::Key(Key::Enter));
         } else if k.other {
             self.apply(Input::Key(Key::Other));
         }
+    }
+
+    /// What the planner typed since the last call, already logged (I3).
+    pub fn take_typed(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.typed)
     }
 
     /// The session exited with `code`.
@@ -313,6 +324,7 @@ impl Control {
                     rearm = true;
                 }
                 Action::Reply(r) => reply = r,
+                Action::Write(bytes) => self.typed.extend_from_slice(&bytes),
             }
         }
         if rearm {

@@ -13,11 +13,11 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M3 T3 (core: typing and compaction).
+- M3 T4 (core: notices and hook output).
 
 ## Next
 
-1. M3 T3, then the tasks in order.
+1. M3 T4, then the tasks in order.
 
 ## Waiting on the user
 

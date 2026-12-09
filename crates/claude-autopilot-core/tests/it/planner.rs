@@ -44,7 +44,7 @@ fn logs(actions: &[Action]) -> Vec<&str> {
         .iter()
         .filter_map(|a| match a {
             Action::Log(l) => Some(l.as_str()),
-            Action::SetTimer(..) | Action::Reply(_) => None,
+            _ => None,
         })
         .collect()
 }
