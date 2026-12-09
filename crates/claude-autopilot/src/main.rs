@@ -1,8 +1,51 @@
-//! The `claude-autopilot` binary: command line and I/O around `claude-autopilot-core`.
+//! The `claude-autopilot` binary: runs the real claude, wrapped under a pty or exec'd directly.
+//!
+//! Spec: specs/autopilot.md "Real binary and pass-through".
 
-fn main() {
-    let name = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "world".to_owned());
-    println!("{}", claude_autopilot_core::greeting(&name));
+mod locate;
+mod pty;
+mod relay;
+mod term;
+
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode};
+
+use claude_autopilot_core::launch::{self, Invocation, Launch};
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let real = match locate::real_claude() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("claude-autopilot: {e}");
+            return ExitCode::from(127);
+        }
+    };
+    let lossy: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let switch = std::env::var("CLAUDE_AUTOPILOT").ok();
+    let inv = Invocation {
+        args: &lossy,
+        stdin_tty: rustix::termios::isatty(rustix::stdio::stdin()),
+        stdout_tty: rustix::termios::isatty(rustix::stdio::stdout()),
+        switch: switch.as_deref(),
+        nested: std::env::var_os(relay::NESTED_MARKER).is_some(),
+    };
+    match launch::decide(&inv) {
+        Launch::Direct => {
+            let err = Command::new(&real).args(&args).exec();
+            eprintln!("claude-autopilot: cannot run {}: {err}", real.display());
+            ExitCode::from(126)
+        }
+        Launch::Wrapped => match relay::run(&real, &args) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("claude-autopilot: {e}");
+                ExitCode::from(1)
+            }
+        },
+    }
 }

@@ -26,8 +26,9 @@ keyboard would otherwise have to do:
    lane), Claude asks for compaction *without* continue: the session waits
    with a small context, so waking up does not re-read a large context
    whose prompt cache has expired.
-4. **Power off.** When the user asked for it, Claude asks the wrapper to
-   power the machine off once its last turn has ended.
+4. **Power off.** When the session was started with poweroff allowed and
+   the user asked for it, Claude asks the wrapper to power the machine off
+   once its last turn has ended.
 
 Claude cannot run `/compact` itself (built-in commands other than a few are
 not reachable through the Skill tool), and no other process can send a
@@ -65,164 +66,316 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ claude (real binary)
   terminal (raw mode) and the **control socket**. Runs the planner.
 - **Session**: the real `claude` process, child of the wrapper, on the pty
   slave as its controlling terminal.
-- **Control socket**: a Unix stream socket at
-  `$XDG_RUNTIME_DIR/claude-autopilot/<wrapper pid>.sock` (mode 0600, the
-  directory 0700). Its path is exported to the session as
-  `CLAUDE_AUTOPILOT_SOCK`, so hooks, the status line and Claude's Bash tool
-  inherit it. Protocol: one JSON line request, one JSON line reply, then
-  close. Replies within 2 s; a client gives up after 3 s and degrades to a
-  no-op (a hook never blocks Claude Code).
+- **Runtime directory**: `$XDG_RUNTIME_DIR/claude-autopilot/`, else
+  `/tmp/claude-autopilot-<uid>/`; created 0700 and refused (wrapper runs as
+  plain pass-through, logged) if it exists with another owner or mode.
+- **Control socket**: `<runtime dir>/<wrapper pid>.sock`, mode 0600. A file
+  of that name left by a dead process is unlinked at start. Its path is
+  exported to the session as `CLAUDE_AUTOPILOT_SOCK`, so hooks, the status
+  line and Claude's Bash tool inherit it.
+- **Protocol**: one JSON line request, one JSON line reply, then close.
+  Two message families, kept apart: `event` (hooks, status line) and
+  `request` (Claude); the `request` CLI can only send requests. Each
+  connection is read without blocking, with a 1 s deadline; the wrapper
+  replies within 2 s. A client gives up after 3 s and degrades to a no-op
+  (a hook never blocks Claude Code). Events carry `session_id`; events of
+  another session (a nested `claude -p` inheriting the variable) are
+  dropped.
 - **Log**: `$XDG_STATE_HOME/claude-autopilot/<UTC start>-<pid>.log`
   (default `~/.local/state/…`): one line per event and action, written
-  before the action is taken (I3). `claude-autopilot status` prints its
-  path.
+  before an action is taken (I3). If the log cannot be written, no action
+  is taken (pass-through continues). The first lines record the wrapper
+  version, the Claude Code version (from the first snapshot), the
+  settings in force and whether poweroff is allowed. `claude-autopilot
+  status` prints the path.
+- **Slow work off the loop**: `cswap` and `systemctl` run as child
+  processes watched by the loop (pidfd), with a 30 s limit after which they
+  are killed and treated as failed. The loop never blocks on them.
 
 ### Real binary and pass-through
 
 - The real binary is `CLAUDE_AUTOPILOT_CLAUDE` if set, else the first
-  `claude` on `PATH` whose canonical path is not this executable.
-- **Direct exec, no wrapper**, when any of: stdin or stdout is not a tty;
-  an argument is `-p`, `--print`, `-v`, `--version`, `-h` or `--help`; the
-  first positional argument is a Claude Code subcommand (`mcp`, `config`,
-  `update`, `doctor`, `install`, `setup-token`, `plugin`, `migrate-installer`,
-  the list kept in one place in the code); `CLAUDE_AUTOPILOT=off`.
-- **Wrapped**: the wrapper adds one `--settings <file>` (written to the
-  runtime directory) holding its hooks and status line. If the user passed
-  `--settings` too, the wrapper merges its keys into a copy of the user's
-  value (theirs win, except `statusLine` and the hook entries it adds).
+  `claude` on `PATH` whose canonical path is not this executable. The
+  session gets `CLAUDE_AUTOPILOT_CLAUDE` (the resolved path) and the nesting
+  marker `CLAUDE_AUTOPILOT_ACTIVE=1`.
+- **Direct exec, no wrapper** (the rule: `claude-autopilot-core` `launch`),
+  when any of: stdin or stdout is not a tty; an argument is `-p`, `--print`,
+  `-v`, `--version`, `-h` or `--help`; the first argument is a Claude Code
+  subcommand (the list lives in `launch::SUBCOMMANDS`); the nesting marker
+  is set; `CLAUDE_AUTOPILOT=off`. On this path `CLAUDE_AUTOPILOT_SOCK` is
+  removed from the environment.
+- **Wrapped**: the wrapper adds one `--settings <file>` (in the runtime
+  directory) holding its hooks, its status line, `autoContinueAtUsageLimit:
+  false` (the wrapper, not Claude Code, handles limits; see "Limits") and
+  the runtime directory in the sandbox's allowed Unix sockets. If the user
+  passed `--settings` (a path or inline JSON), the wrapper merges its keys
+  into a copy (theirs win, except the keys above).
 - **Terminal**: the user's terminal goes to raw mode for the session and
   is restored on every exit path (normal exit, signal, panic). The pty
   takes the terminal's size at start and on every `SIGWINCH`.
-- **Signals**: `SIGHUP`, `SIGTERM` and `SIGINT` (when not from the
-  keyboard) are forwarded to the session. When the session exits, the
-  wrapper restores the terminal and exits with the session's status (128 +
-  signal for a killed session).
+- **Signals**: `SIGHUP`, `SIGTERM` and `SIGINT` are forwarded to the
+  session. When the session exits, the wrapper restores the terminal and
+  exits with the session's status (128 + signal for a killed session).
+- **Ctrl-Z** does not suspend the session (its process group is orphaned;
+  Linux ignores SIGTSTP for it, as under tmux): B1.
 
 ### Hooks and status line (installed through `--settings`)
 
 All are subcommands of the same binary: `claude-autopilot hook <event>`
 and `claude-autopilot statusline`. Each reads Claude Code's JSON on stdin,
-sends one message on the control socket and prints what the event needs.
+sends one event on the control socket and prints what the event needs.
 Without `CLAUDE_AUTOPILOT_SOCK`, or when the socket fails, each prints
 nothing and exits 0 (the status line still runs the user's command).
+Events carrying `agent_id` (a subagent's tool calls) are forwarded with it
+and never change the turn state or receive a notice.
 
 | Event | Tells the wrapper | Prints |
 | ----- | ----------------- | ------ |
-| `SessionStart` (startup, resume) | session id, transcript path | the **agent guide**: a short paragraph saying the session runs under autopilot and how to make requests |
-| `SessionStart` (compact) | compaction finished | "Compacted by autopilot; read <handoff> first" when a request named one |
-| `UserPromptSubmit` | turn started (Busy) | pending notices, as `additionalContext` |
-| `PostToolUse` | still Busy | pending notices, as `additionalContext` |
-| `Stop` | turn ended (Idle) | when a notice is pending and `stop_hook_active` is false: `{"decision":"block","reason":<notice>}` so Claude handles it before stopping |
-| `StopFailure` | turn ended on an API error, with `error` | nothing |
-| `PreCompact` | compaction starting, `trigger` | the pending request's instructions, if any (stdout becomes the compaction instructions) |
+| `SessionStart` startup, resume, clear, compact | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
+| `UserPromptSubmit` | turn started | pending notices, as `additionalContext` |
+| `PreToolUse`, `PostToolUse` | turn running | `PostToolUse`: pending notices, as `additionalContext` |
+| `Stop` | turn may have ended; `stop_hook_active`, `background_tasks`, `session_crons` | when a notice is pending and `stop_hook_active` is false: `{"decision":"block","reason":<notice>}` |
+| `StopFailure` | turn ended on an API error: `error`, `error_details` | nothing |
+| `Notification` (`idle_prompt`) | the prompt has been idle about 60 s | nothing |
+| `PreCompact` | compaction starting: `trigger`, `custom_instructions` | the instructions to use (see "Compaction") or nothing |
 | `PostCompact` | compaction finished | nothing |
 
+**Agent guide**: a short paragraph: this session runs under
+claude-autopilot; to compact run `claude-autopilot request compact …`
+after writing the handoff; to wait on a long process use `--then wait`;
+poweroff is allowed or not; `claude-autopilot status` shows the state.
+
 **Status line**: `claude-autopilot statusline` sends the JSON it receives
-(the **snapshot**: `rate_limits`, `context_window`, `session_id`) to the
-wrapper, then runs the user's own status line command with the same stdin
-and prints its output unchanged. The user's command is resolved at start
-from the settings Claude Code would use (local project, project, user) and
-passed in `CLAUDE_AUTOPILOT_STATUSLINE`; none → nothing printed.
+(the **snapshot**) to the wrapper, then runs the user's own status line
+command with the same stdin and prints its output unchanged. The user's
+`statusLine` (command, `padding`, `refreshInterval`) is resolved at start
+from the settings Claude Code would use (local project, project, user);
+its command goes to the session in `CLAUDE_AUTOPILOT_STATUSLINE`, the other
+keys into the wrapper's `statusLine`. None → nothing printed.
+
+Snapshot fields used, each validated (missing or ill-typed → that figure
+is unknown, logged once, and decisions needing it are not taken):
+`session_id`, `prompt_id`, `version`, `context_window.current_usage`
+(input + cache read + cache creation tokens), `context_window_size`,
+`rate_limits.five_hour|seven_day.{used_percentage, resets_at}`, `vim`.
+`null` counts as unknown without a log line: right after a compaction
+`context_window.current_usage` is `null` until the next request (D11).
+
+### Turn state
+
+The planner's view of the session, from events only:
+
+- **Starting**: until the first `SessionStart`. Nothing is typed (a new
+  folder's trust dialog comes first, its default is "No, exit": D11).
+- **Busy**: on `UserPromptSubmit`, `PreToolUse`/`PostToolUse` without
+  `agent_id`, or a snapshot whose `prompt_id` differs from the last.
+- **Settling**: on `Stop` the wrapper did not block, on `StopFailure`, on
+  `Notification(idle_prompt)`, or on an Esc / Ctrl-C keystroke from the
+  user while Busy. Any Busy event returns to Busy. After 3 s with no event:
+  **Idle**. A `Stop` the wrapper blocked keeps Busy.
+- **Compacting**: from the moment the wrapper types `/compact` (or a
+  `PreCompact` arrives) until `PostCompact` or `SessionStart(compact)`,
+  whichever comes first (the other is ignored); at most 10 min, then a
+  failed compaction (below). A `StopFailure` while Compacting also fails it.
+- **Waiting**: Idle, with a wait condition, limit reset or poweroff delay
+  pending.
+
+A Busy state lasting more than 2 h is logged (no action).
+`Stop.background_tasks` or `session_crons` non-empty is recorded: work is
+still in flight even though the turn ended. A background task finishing
+starts a turn of its own (`UserPromptSubmit` with a prompt beginning
+`<task-notification>`, D11): Busy as any turn.
+
+### Typing
+
+The wrapper types only when all hold (I2): the state is Idle or Waiting;
+no event arrived in the last 3 s; the user pressed no key for
+`IDLE_GUARD`; the input line is clean; the session's Vim mode is off (the
+snapshot has no `vim` key: D11). Otherwise it waits for the next change and
+re-checks.
+
+- **Keys** are the user's key and paste input: focus reports (`ESC [ I`,
+  `ESC [ O`), mouse reports and terminal replies to queries (cursor
+  position, device attributes) are passed through but do not count.
+- **Input line**: dirty from the first user key after an Enter, a
+  `UserPromptSubmit` or a clear; clean on those. When it is dirty and
+  everything else holds, the wrapper clears it with Ctrl-U (`0x15`, D11),
+  then types; never Ctrl-C (a second press exits)
+  or Esc Esc (opens rewind).
+- **Typed text** is one line: control characters and newlines in it are
+  replaced by spaces. The text is written, then after 500 ms `\r` (D11).
+  A typed message's `UserPromptSubmit` prompt must equal the text; a
+  mismatch (a draft Ctrl-U did not fully clear) is logged with a failure
+  notice. A typed `/compact` fires no `UserPromptSubmit`: its receipt is
+  `PreCompact` (D11).
+- **No blind retries** (I5): if a typed `/compact` gets no `PreCompact`
+  within 60 s, or a typed message no `UserPromptSubmit` within 30 s, the
+  wrapper logs it, queues a notice, and returns to Idle. It types it again
+  only if the transcript (`transcript_path`) shows the text was not
+  received.
 
 ### Requests (Claude → wrapper)
 
 Claude runs these with its Bash tool. Each replies with one line saying
-what will happen, or why not.
+what will happen, or why not, and exits 0 when accepted, 1 when rejected,
+3 when the wrapper cannot be reached (and 2 when not under autopilot at
+all). There is **one pending request slot**: a new request replaces the
+pending one, and the reply says so. Requests arriving while Compacting are
+rejected. A request arriving while Idle starts its flow at once (after the
+typing rules). Relative paths are relative to the session's cwd (from the
+hook events).
 
-- `claude-autopilot request compact [--then continue|wait] [--wait-pid N]
-  [--wait-file PATH] [--timeout DUR] [--handoff PATH] (--file F | stdin)`:
-  compact with the instructions in F (≤ 10,000 characters, Claude Code's
-  cap for PreCompact output; longer → rejected). `--then continue`
-  (default) types the continue message after compaction; `--then wait`
-  does not. `--wait-pid`/`--wait-file` (with `--then wait`) make the
-  wrapper wake Claude when process N exits or PATH appears, or at
-  `--timeout`. `--handoff` names the file the continue message points to
-  (default `.tmp/handoff.md` when it exists).
-- `claude-autopilot request poweroff`: power off after the turn ends.
-  Replies with whether logind allows it without a password (`CanPowerOff`
-  is `yes`); `challenge` or `no` → rejected, so Claude can tell the user.
-- `claude-autopilot request cancel`: drop pending requests.
-- `claude-autopilot status`: the planner's state, the last snapshot's
-  figures, pending requests and the log path (for people and Claude).
+- `request compact [--then continue|wait] [--wait-pid N] [--wait-file
+  PATH] [--timeout DUR] [--handoff PATH] (--file F | stdin)`: compact with
+  the instructions in F (≤ 10,000 characters, Claude Code's cap for
+  `PreCompact` output; longer → rejected). `--then continue` (default)
+  types the continue message after compaction; `--then wait` does not.
+  `--wait-pid`/`--wait-file` require `--then wait`. `--wait-pid`: the CLI
+  opens a pidfd for N at request time and passes it over the socket
+  (`SCM_RIGHTS`), so pid reuse cannot fool the wait; N already gone →
+  rejected. `--wait-file`: fires when PATH exists (immediately if it
+  already does; created by rename counts; a missing parent directory →
+  rejected). `--timeout` defaults to 12 h for any wait. `--handoff` names
+  the file the continue message points to (default `.tmp/handoff.md` if it
+  exists at request time, else none).
+- `request poweroff`: power off after the work ends. Rejected unless the
+  session was started with poweroff allowed (`CLAUDE_AUTOPILOT_POWEROFF=1`
+  or `claude-autopilot --allow-poweroff`), and unless logind's
+  `CanPowerOff` is `yes`.
+- `request cancel`: drop the pending request, any wait and any poweroff.
+- `status`: the planner's state, the last snapshot's figures, the pending
+  request, waits, and the log path (for people and Claude).
 
 ### Notices (wrapper → Claude)
 
-A notice is text delivered once, through the next `UserPromptSubmit`,
-`PostToolUse` or `Stop` hook (whichever comes first). Kinds:
+A notice is text for Claude, delivered through the next main-thread
+`UserPromptSubmit`, `PostToolUse` or `Stop` hook. A notice stays pending
+until the request it asks for arrives (or the condition clears), delivered
+at most 3 times, at least 2 min apart. "Once" in I3 is about actions;
+notices may repeat within that cap. Notices are held while a compact
+request is pending or Compacting, and the context and quota notices clear
+on compaction.
 
-- **Context**: the snapshot's context tokens (`context_window.current_usage`
-  input + cache read + cache creation) passed `HANDOFF_AT`. Text: stop
-  starting new work, finish or park the step, write the handoff, then
-  `claude-autopilot request compact --file …`. Re-armed when the context
-  drops below the threshold (after a compaction).
-- **Quota**: `rate_limits.five_hour` or `.seven_day` `used_percentage` ≥
-  `QUOTA_WARN_AT` on the current account. Text names the window, the
-  percentage, the reset time (UTC) and whether another account has quota;
-  then the same handoff-and-compact instruction. Once per (account,
-  window, `resets_at`).
+- **Context**: context tokens ≥ `HANDOFF_AT`, the threshold clamped to 85%
+  of `context_window_size`. Text: stop starting new work, finish or park
+  the step, write the handoff, then `claude-autopilot request compact
+  --file …`. Raised again at every further 10% of the window.
+- **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` on the current
+  account. Text names the window, the percentage and the reset time (UTC),
+  then the same handoff-and-compact instruction. Keyed by (account,
+  window, `resets_at` rounded to the minute).
+- **Failure**: a typed command that got no reaction, a failed compaction,
+  a cswap failure: what happened and that the wrapper has stopped acting
+  on it.
+
+### Compaction
+
+1. A compact request is stored.
+2. When the typing rules allow: type `/compact`; state Compacting.
+3. `PreCompact`:
+   - `trigger: manual` and the wrapper typed it → print the request's
+     instructions.
+   - `trigger: manual`, typed by the user (non-null `custom_instructions`
+     or no wrapper typing in the last 60 s) → print nothing: the user's
+     compaction; the request stays pending.
+   - `trigger: auto` (Claude Code compacting by itself, mid-turn or idle)
+     → print the pending request's instructions, which consumes it (no
+     continue message: the turn is still running), or, with none pending,
+     the **fallback instructions** (keep the task, every user request and
+     decision, the handoff path if one exists, the next step; drop tool
+     output). The state returns to what it was.
+4. `PostCompact` / `SessionStart(compact)` → the **account check**
+   ("Limits"), then, for `--then continue`, type the continue message:
+   `Autopilot: compaction done. Read <handoff> and continue the task.`
+   (without a handoff: `Autopilot: compaction done. Continue the task.`).
+5. `--then wait`: type nothing; arm the wait condition. When it fires, type
+   (typing rules apply) `Autopilot: <pid N exited | PATH appeared |
+   the wait timed out>. Read <handoff> and continue.` Turns that ran
+   meanwhile (a background task or Claude's own watcher woke it) do not
+   cancel the wake: a redundant wake costs one short turn; a missed one
+   costs the night. Only `request cancel` or a new request cancels it.
+6. **Failed compaction** (timeout, `StopFailure` while Compacting): log, a
+   failure notice, state Idle; the request is dropped.
+
+### Limits
+
+**Current account**: read once at start (`cswap status --json`, offline)
+and after each switch. A manual switch outside the wrapper is noticed when
+a snapshot's figures stop matching (logged); snapshots then count only
+after the next new `prompt_id`.
+
+**Snapshots after a switch** count for the new account only once their
+`prompt_id` is new and their figures changed from the last snapshot of the
+old account.
+
+**Account check** (after every compaction the wrapper typed, and on a
+limit failure):
+
+- The current account is **exhausted** when either window is ≥
+  `QUOTA_WARN_AT` in its latest counted snapshot, or a `rate_limit` failure
+  happened on it since the last reset.
+- Not exhausted → nothing.
+- Exhausted → `cswap list --json` (`schemaVersion` must be 1; else a
+  failure). **Available** accounts: not the current one, `usageStatus` ok,
+  every window < `QUOTA_WARN_AT`. Pick the lowest maximum window
+  percentage (ties: lowest slot); `cswap switch N`; continue.
+- None available → the account with the earliest **available-at** (the
+  latest `resetsAt` among its windows ≥ `QUOTA_WARN_AT`; the current
+  account counts, with its snapshot's figures) is switched to if it is not
+  current; wait until available-at + `RESET_MARGIN`; then continue. No
+  computable available-at (all resets null, cswap failing and no snapshot)
+  → failure notice, no action (I5).
+- Bounds: at most 6 switches per hour, and at most 3 consecutive limit
+  cycles that end in the same limit again without a completed turn in
+  between; beyond either, log, failure notice, stop acting on limits until
+  a turn completes.
+- One wrapper switches at a time: a per-user lock (`<runtime dir>/switch.lock`,
+  `flock`) is held around list-and-switch. Another wrapper's sessions move
+  to the new account too (cswap is per user); each wrapper logs switches
+  it sees but did not make.
+
+**Limit hit without a handoff** (`StopFailure` with `error: rate_limit`):
+compaction itself needs quota, so the order is: account check (switch, or
+wait for the reset), then type `/compact` (the pending request's
+instructions, or the fallback instructions), then the continue message.
+Claude Code's own wait-and-continue at the limit is off in the wrapper's
+settings so the two cannot both act.
+
+**Other failures**: `server_error` and other transient errors → type
+`Autopilot: the last turn failed (<error>); continue the task.` after 1,
+then 5, then 15 min; after the third, a failure notice and stop.
+`authentication_failed` right after a switch → switch back, log, failure
+notice; otherwise log only. `billing_error`, `max_output_tokens`, unknown
+→ log only.
+
+### Poweroff
+
+Allowed only when the session was started with it (`--allow-poweroff` or
+`CLAUDE_AUTOPILOT_POWEROFF=1`; logged at start). After an accepted
+request, each time the state becomes Idle the delay `POWEROFF_DELAY`
+starts. At the deadline, all must hold: Idle; no pending request, wait or
+limit wait; the last `Stop` had empty `background_tasks` and
+`session_crons`; no key since the delay started; `CanPowerOff` is still
+`yes`. Then: log, `systemctl poweroff` (failure → logged). Activity
+postpones (the delay restarts at the next Idle); only `request cancel` or
+the session exiting drops it (a crash must not power off).
+
+### Clocks
+
+Delays (settle, guard, retries, poweroff delay) use `CLOCK_BOOTTIME`, which
+counts suspend. Reset times and wait timeouts are wall-clock instants; while
+one is pending the loop wakes at least every 60 s to compare the wall
+clock (the only periodic wake, and only while waiting; I6).
 
 ### Planner (core, pure)
 
 `claude-autopilot-core` holds the planner: `Planner::on_event(event, now)
-→ Vec<Action>`. Events: snapshot, hook events, requests, user keystroke,
-timer, pid exit, file appeared, command result, session exit. Actions:
-type text, queue notice, run `cswap list`, run `cswap switch N`, power
-off, set a timer, log. The wrapper performs actions and feeds results back
-as events. No I/O, no clock: `now` is an argument.
-
-**Turn state**: `Busy` from `UserPromptSubmit` to `Stop`/`StopFailure`;
-`Idle` after; `Compacting` from typing `/compact` (or `PreCompact`) to
-`SessionStart(compact)`/`PostCompact`; `Waiting` while a wait condition,
-limit reset or poweroff delay runs.
-
-**Typing** happens only in `Idle`, and only when the user typed nothing for
-`IDLE_GUARD` (I2). The wrapper types the text, waits 300 ms, then sends
-`\r` (the exact sequence is confirmed in M1; see D-entry). A typed command
-that gets no reaction (no `PreCompact` within 60 s for `/compact`, no
-`UserPromptSubmit` within 30 s for a message) is retried once, then
-abandoned with a log line and a notice.
-
-**Compaction flow** (request with `--then continue`):
-
-1. Request stored (Claude is Busy: it ran the command).
-2. `Stop` → Idle → guard passes → type `/compact`.
-3. `PreCompact` → reply with the instructions → `Compacting`.
-4. `SessionStart(compact)` or `PostCompact` → **account check** (below) →
-   type the continue message: `Autopilot: compaction done. Read <handoff>
-   and continue the task.`
-5. With `--then wait`: no continue message; arm the wait condition. When it
-   fires and the session is Idle *and no turn ran since the compaction*
-   (Claude's own watcher may already have woken it), type `Autopilot: the
-   process you waited for has ended (<pid or path>). Read <handoff> and
-   continue.` A turn that ran meanwhile cancels the wake.
-
-**Account check** (after every compaction, and on a limit failure):
-
-- The current account is **exhausted** when either window's
-  `used_percentage` ≥ `QUOTA_WARN_AT` in the latest snapshot taken on it
-  (snapshots older than the last switch are ignored).
-- Not exhausted → nothing.
-- Exhausted → `cswap list --json`. **Available** accounts: `usageStatus`
-  `ok` and every window < `QUOTA_WARN_AT`. Pick the one with the lowest
-  maximum window percentage (ties: lowest slot number); `cswap switch N`;
-  continue.
-- None available → pick the account whose **available-at** (the latest
-  `resetsAt` among its windows ≥ `QUOTA_WARN_AT`) is earliest, switch to
-  it, and wait until available-at + `RESET_MARGIN`; then continue.
-- Compaction happens before the switch because the prompt cache belongs
-  to the account: compacting on the new account would read the whole
-  context uncached.
-
-**Limit hit without a handoff** (`StopFailure` with `error: rate_limit`):
-compaction itself needs quota, so the order reverses: account check
-(switch, or wait for the reset), then type `/compact` with the pending
-request's instructions or, without one, the fallback instructions (keep
-the task, every user decision, the handoff path, the next step), then the
-continue message.
-
-**Poweroff**: after the request, the next `Stop` starts `POWEROFF_DELAY`.
-Any keystroke or new turn cancels it. At the deadline: log, then
-`systemctl poweroff`.
+→ Vec<Action>`. Events: snapshot, hook events, requests, user keystroke
+(classified), timer, pid exit, file appeared, child command result,
+session exit. Actions: type text, queue notice, run `cswap list|status`,
+run `cswap switch N`, power off, set a timer, log, reply. The wrapper
+performs actions and feeds results back as events. No I/O, no clock: `now`
+is an argument.
 
 ### Configuration
 
@@ -231,62 +384,61 @@ lines, shell-style comments). Environment wins.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `HANDOFF_AT` | `.claude/aw/config` if present, else `350k` | context notice threshold: tokens or a percent of `CONTEXT_WINDOW` |
+| `HANDOFF_AT` | `.claude/aw/config` if present, else `350k` | context notice threshold: tokens or a percent of `CONTEXT_WINDOW`; clamped to 85% of the session's window |
 | `CONTEXT_WINDOW` | aw config, else `1000000` | window size for percentages |
 | `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted |
 | `RESET_MARGIN` | `5m` | wait past a reset before continuing |
-| `IDLE_GUARD` | `30s` | no typing within this long after a user keystroke |
+| `IDLE_GUARD` | `30s` | no typing within this long after a user key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn before powering off |
+| `CLAUDE_AUTOPILOT_POWEROFF` | unset | `1`: poweroff requests may be accepted (same as `--allow-poweroff`) |
 | `CSWAP` | `cswap` | the cswap binary |
 | `CLAUDE_AUTOPILOT_CLAUDE` | `PATH` lookup | the real claude binary |
 | `CLAUDE_AUTOPILOT` | on | `off`: exec claude directly |
 
 ## Decisions
 
-- Wrapper types into a pty — the only unattended route to `/compact`;
-  rejected: cross-session messages (plain text only), Remote Control
-  (needs a person), `claude -p --resume` (not for a running session) (D1)
-- Instructions travel through the `PreCompact` hook's stdout, the wrapper
-  types bare `/compact` — typing multi-line text into the TUI would submit
-  early; rejected: `/compact <text>` typed (D2)
-- Quota from the status line JSON, cswap only to choose an account — no
-  usage API polling and no 429s; rejected: polling `cswap list` (D3)
-- Compact, then switch — the prompt cache is per account; reversed only
-  when the limit was already hit (D4)
-- Rust, one binary for wrapper, hooks and status line, event loop on
-  `poll` — light and consistent with cswap; rejected: Go (GC, larger RSS),
-  Python (startup per hook) (D5)
+- Wrapper types into a pty — the only unattended route to `/compact` (D1)
+- Instructions through `PreCompact` stdout; bare `/compact` typed (D2)
+- Quota from the status line; cswap only to choose an account (D3)
+- Compact, then switch; reversed only after a hit limit (D4)
+- Rust, one binary, poll-based loop (D5)
+- One audited `unsafe` for the pty spawn (D7)
+- Poweroff needs an opt-in at launch (D9)
+- Review findings folded in: settle before Idle, subagent events ignored,
+  no blind retries, one request slot, wake not cancelled by other turns,
+  pidfd waits, bounded limit cycles (D10)
 
 ## Edge cases and failure modes
 
-- Hooks from `--settings` replace project hooks instead of merging →
-  deliver hooks through a session plugin (`--plugin-dir`) instead
-  (probe in M1, D-entry records the outcome).
-- The user types while a typed command is pending → typing is deferred
-  until `IDLE_GUARD` passes again; a half-typed line of theirs is never
-  appended to (guard covers it).
-- Compaction fails or never starts → retry once, then a notice and Idle;
-  the session is left as is.
-- Session exits while a request or wait is pending → nothing is typed;
-  pending poweroff is dropped (a crash must not power off) and logged.
-- No snapshot yet (status line not run) → no quota decisions; limit
-  failures still trigger the account check with `cswap list`.
-- `cswap` missing or failing → log, notice to Claude, and wait for the
-  current account's reset instead of switching.
-- Snapshot from before a switch → ignored for the new account.
-- Clock jumps (suspend/resume) → timers are deadlines on the monotonic
-  clock; reset times come from the wall clock and are re-checked on wake.
-- Two wrappers in one project → independent sockets (per pid); each only
-  drives its own session.
-- Request while not under autopilot → `request` exits 2 with "not running
-  under claude-autopilot".
+- Sandboxed Bash cannot reach the socket → `request` exits 3 with the
+  reason; the allowlist entry in the wrapper's settings is meant to
+  prevent it (M2 probe).
+- `/clear` (`SessionStart` source `clear`) → pending request, waits and
+  notices dropped (logged); the new session id is adopted.
+- Session exits while anything is pending → nothing is typed; poweroff
+  dropped; logged.
+- No snapshot yet → no quota decisions; a limit failure still triggers the
+  account check with `cswap list`.
+- Two wrappers → independent sockets; account switches serialized by the
+  lock; each logs foreign switches.
+- Claude Code updates itself mid-session → the running session is
+  unaffected; the wrapper validates fields and fails safe on anything it
+  does not recognise. The wrapper is installed by alias or an earlier
+  `PATH` entry, never at the path Claude Code's updater rewrites.
+- Forged events: any process of the user can connect and send a fake
+  `Stop`. Known risk, accepted: the socket is 0600 in a 0700 directory, so
+  only the user's own processes can, and the `request` CLI cannot send
+  events.
+- `request` while not under autopilot → exit 2, "not running under
+  claude-autopilot".
 
 ## Interactions
 
 - cswap: `cswap list --json` (schemaVersion 1: `accounts[].number`,
-  `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`) and
-  `cswap switch <n>`, which takes effect on the next message without a
-  restart.
+  `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
+  `cswap status --json --offline`, `cswap switch <n>`, which takes effect on
+  the next message without a restart (the user's observation; re-checked
+  live in M4).
 - agentic-workflow projects: `context-watch.sh` stays silent under
   `CLAUDE_AUTOPILOT_SOCK` (the wrapper owns the context notice); the
   `handoff` skill runs `claude-autopilot request compact` instead of
@@ -296,16 +448,27 @@ lines, shell-style comments). Environment wins.
 
 Tests are named when the milestone that builds them opens.
 
-- Pass-through: arguments, output, resize and exit code match plain
-  claude (fake claude under a pty).
-- Non-interactive invocations exec directly.
-- A compaction request ends with `/compact` typed once, the instructions
-  returned to `PreCompact`, and the continue message typed once.
-- `--then wait` types nothing after compaction; the wait condition wakes
-  exactly once, and not at all after a turn ran.
-- No typing within `IDLE_GUARD` of a keystroke, nor while Busy.
-- Quota notice once per window and reset; account choice per the rules;
-  no-account wait until available-at + margin.
-- `StopFailure(rate_limit)` → switch, then compact, then continue.
-- Poweroff only after Stop + delay, cancelled by activity, dropped on exit.
+- Pass-through (M1): `crates/claude-autopilot/tests/it/passthrough.rs`:
+  `session_gets_args_a_controlling_terminal_and_the_size`,
+  `keys_reach_the_session_in_raw_mode`, `resize_reaches_the_session`,
+  `sigterm_is_forwarded_and_reported_as_128_plus_signal`,
+  `not_a_terminal_execs_the_real_claude_directly`,
+  `ctrl_z_leaves_the_session_running`; the launch rule:
+  `crates/claude-autopilot-core/src/launch.rs` tests and
+  `crates/claude-autopilot-core/tests/it/launch.rs`.
+- Typing rules: never while Busy, Settling or Starting, within
+  `IDLE_GUARD`, with Vim mode on; a dirty line is cleared first; no blind
+  retry.
+- Subagent events change no state and receive no notice.
+- Compaction: `/compact` typed once, instructions returned to the
+  wrapper's `PreCompact`, continue typed once; a user's own `/compact`
+  keeps its instructions; auto compaction gets the pending or fallback
+  instructions and no continue message; a failed compaction ends Idle.
+- `--then wait`: types nothing after compaction; wakes exactly once, also
+  after unrelated turns; a dead pid is rejected at request time.
+- Limits: notices per key and cap; account choice; no-account wait until
+  available-at + margin; switch caps and cycle cap; `rate_limit` failure →
+  switch, compact, continue; transient failure backoff.
+- Poweroff: refused without the opt-in; only after Idle + delay with all
+  conditions; postponed by activity; dropped on exit.
 - Idle wrapper: 0% CPU over 60 s, RSS < 5 MB.

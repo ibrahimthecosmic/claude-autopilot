@@ -6,8 +6,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- Milestone: M1 (pass-through wrapper and probes), `plans/milestones/M1-passthrough.md`. Branch: `main` (small repo, no branch yet; open `m1-passthrough` with the first code task).
-- Design: `specs/autopilot.md` (Draft; review before Accepted is M1 T1). Decisions D1–D6.
+- M1 (pass-through wrapper and probes) done and merged into main: `claude-autopilot` passes Claude Code through under a pty (live-checked); probe results in D11.
+- Next milestone: M2 (control socket, hooks, status line pass-through, planner skeleton, log), see `plans/roadmap.md`. Not opened yet.
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D11. Backlog: B1 (Ctrl-Z).
 - Repository on GitHub, private: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`.
 
 ## In flight
@@ -16,8 +17,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M1 T1: adversarial review of `specs/autopilot.md`, then Accepted.
+1. Open M2 (`milestone` skill): branch `m2-<slug>`, task file, task list checked against the spec.
 
 ## Waiting on the user
 
-- None.
+- Go-ahead to push main (runs CI once) and delete the remote `m1-passthrough` branch.

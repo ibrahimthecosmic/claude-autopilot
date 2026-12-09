@@ -4,7 +4,10 @@ Run an interactive Claude Code session unattended — overnight, say — without
 anyone at the keyboard to run `/compact`, switch accounts or wait out a usage
 limit.
 
-> **Status: in development.** The design is in [specs/autopilot.md](specs/autopilot.md)
+> **Status: in development.** M1 works: `claude-autopilot` runs Claude Code
+> under a pty and passes everything through (keys, output, resize, Ctrl-C,
+> exit code); it takes no action yet. Ctrl-Z does not suspend the session
+> (known, being worked on). The design is in [specs/autopilot.md](specs/autopilot.md)
 > and the build order in [plans/roadmap.md](plans/roadmap.md). This README
 > describes how it will be used; each section says which milestone delivers it.
 
@@ -24,7 +27,7 @@ would otherwise do by hand:
 | The limit is hit before Claude could hand off | The wrapper switches account (or waits), then compacts, then continues. |
 | A process will run for hours (a quality lane, a benchmark) | Claude asks for compaction *without* continue: the session waits with a small context instead of re-reading a large one whose cache expired. Claude's own watcher wakes it, or the wrapper does when the process exits. |
 | The work is done | Nothing: the session stays as it is. |
-| You asked for `poweroff` at the end | The wrapper powers the machine off a minute after Claude's last turn ends. |
+| You started the session with poweroff allowed and asked for it | The wrapper powers the machine off a minute after Claude's last turn ends, if nothing is still running. |
 
 The wrapper never types while Claude is working or within 30 seconds of a
 key you pressed, and logs every action before taking it.
@@ -68,7 +71,7 @@ claude
 
 > Finish M3 tonight. Compact when you need to; power off when done.
 
-Nothing else is needed. The session tells Claude, at start, that it runs
+Nothing else is needed (poweroff also needs the opt-in below). The session tells Claude, at start, that it runs
 under autopilot and how to ask for things. Non-interactive runs
 (`claude -p …`, `claude --version`, `claude mcp …`) go straight to the real
 binary.
@@ -87,9 +90,16 @@ claude-autopilot status                                            # state, usag
 `~/.local/state/claude-autopilot/`: one line per event and action, with the
 account used. `claude-autopilot status` prints its path.
 
-**Poweroff** needs logind to allow it without a password (normal for a
-local login; often not over SSH). `request poweroff` says so up front if
-it is not allowed.
+**Poweroff** must be allowed when you start the session, so that nothing
+Claude reads overnight can talk it into one:
+
+```sh
+CLAUDE_AUTOPILOT_POWEROFF=1 claude      # or: claude-autopilot --allow-poweroff
+```
+
+It also needs logind to allow it without a password (normal for a local
+login; often not over SSH). `request poweroff` says so up front if either
+is missing.
 
 ## Configuration
 
@@ -104,6 +114,7 @@ Environment variables, or `KEY=value` lines in
 | `RESET_MARGIN` | `5m` | wait this long past a reset |
 | `IDLE_GUARD` | `30s` | never type within this long after your last key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn |
+| `CLAUDE_AUTOPILOT_POWEROFF` | unset | `1` allows poweroff requests for this session |
 | `CSWAP` | `cswap` | the cswap binary |
 
 Full list and meaning: [specs/autopilot.md "Configuration"](specs/autopilot.md#configuration).

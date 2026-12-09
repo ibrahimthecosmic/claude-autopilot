@@ -111,6 +111,14 @@ waits for the notification; never poll.
   expensive run while edits are still coming. Before any run, say what you
   expect it to find and roughly how long it takes; if a cheaper check
   answers the question, run that instead.
+- **CI minutes are scarce** (GitHub Free: private repositories have a
+  monthly Actions quota). The local lanes are the gate; CI is a backstop.
+  Keep one minimal workflow: push to `main` only (no `pull_request`),
+  `paths-ignore` for docs and plans, `concurrency` with
+  `cancel-in-progress`, `timeout-minutes`, one Linux job, no matrix, no
+  schedule; release builds only on a tag. Never push to see whether CI
+  passes: run the lane locally first. Adding a job, a trigger or an OS is a
+  decision for the user.
 - **Commits**: subject `<area>: <what>`; the body says why, and ends with
   `Verified: <the command run, or the log>`. Reference `B<n>`/`M<n>` here,
   not in code.
@@ -156,7 +164,8 @@ Codex (`codex` skill). Each agent's commits end with its own
 - Keep the core pure: `claude-autopilot-core` (and any crate added beside it) does
   no I/O and depends on no async runtime; the binary crate wires I/O to
   it. Pure code is cheap to test and to reason about.
-- No `unsafe` (workspace lint). No `unwrap` outside tests: `expect` with
+- No `unsafe` (workspace lint, deny), except the pty spawn's `pre_exec`
+  (D7); a new exception is a decision for the user. No `unwrap` outside tests: `expect` with
   the invariant that makes it safe, or return the error.
 - Errors: a `thiserror` enum per library crate; `anyhow` only in binaries.
 - Tests: unit tests next to the code (`#[cfg(test)] mod tests`). Each crate

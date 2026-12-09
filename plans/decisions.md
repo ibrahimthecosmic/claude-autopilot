@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D6**. Newest first. Grep, never read whole:
+**Max: D11**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,91 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D11 · 2026-12-09 · M1 probe results (Claude Code 2.1.340)
+
+**Decision.** The design stands; the probe fixed these details. Hooks from
+`--settings` and from the project both run (merged), so hooks stay in
+`--settings`, no `--plugin-dir`. A `--settings` `statusLine` replaces the
+user's, so the wrapper runs the user's command itself (as specced). The
+`PreCompact` hook's stdout is used as the instructions of a bare typed
+`/compact` (a token it asked for appeared in the summary). Typed `/compact`
+then `\r` 700 ms later runs the built-in command even with a project
+command `/compact-probe` in the menu (exact match is highlighted first),
+and fires no `UserPromptSubmit`: its receipt is `PreCompact(manual)`, then
+`SessionStart(compact)` and `PostCompact`. A typed message submits with
+the text then `\r` 500 ms later. Ctrl-U (`0x15`) clears a half-typed line
+(Claude Code shows "ctrl+y to paste deleted text"). The status line JSON
+has no `vim` key with Vim mode off; right after a compaction
+`context_window.current_usage` and `used_percentage` are `null`. A
+background shell finishing starts a turn whose `UserPromptSubmit` prompt
+begins `<task-notification>`; `Stop.background_tasks` lists running tasks
+with `status`. A new folder's trust dialog (default "No, exit") comes
+before `SessionStart`. `/exit` → exit status 0. **Why.** Measured, not
+assumed (M1 exit gate). **Rejected.** `--plugin-dir` for hooks (not
+needed). **Not probed** (moved): sandboxed Bash reaching the socket (M2,
+needs the socket); `StopFailure(rate_limit)` with
+`autoContinueAtUsageLimit: false` (M4, needs a limited account); the
+`vim` key with Vim mode on; Ctrl-U on a multi-line draft. **Source.** M1
+T5/T6 probe in a scratch project, haiku, driven through a pty, hooks
+logging to a file.
+
+## D10 · 2026-12-09 · Spec review: what changed and why
+
+**Decision.** From the adversarial review of `specs/autopilot.md` (40
+findings): `Stop` leads to a 3 s Settling state, not Idle (parallel Stop
+hooks and the wrapper's own block can continue the turn); events with
+`agent_id` never change state or receive notices; Busy also ends on
+`idle_prompt` and on Esc/Ctrl-C; a dirty input line is cleared before
+typing; no blind retries (only when the transcript proves non-delivery);
+one pending request slot; a `--then wait` wake is not cancelled by other
+turns; waits use a pidfd passed at request time and a 12 h default
+timeout; Compacting times out after 10 min; auto compaction gets the
+pending or fallback instructions; limit handling is bounded (6 switches an
+hour, 3 cycles) and serialized by a per-user lock; Claude Code's own
+auto-continue at the limit is off in the wrapper's settings. **Why.** Each
+was a concrete sequence that typed into a running turn, missed a wake-up
+or looped all night. **Rejected.** Keeping `Stop` = Idle with retries on
+timeout (the review showed both type twice). **Source.** M1 T1 review,
+2026-12-09; findings not adopted: none dropped, some (Ctrl-Z) moved to B1.
+
+## D9 · 2026-12-09 · Poweroff needs an opt-in at launch
+
+**Decision.** `request poweroff` is refused unless the session was started
+with `--allow-poweroff` or `CLAUDE_AUTOPILOT_POWEROFF=1`. **Why.** Text
+Claude reads overnight (a page, a file, an issue) could lead it to ask for
+a poweroff the user never wanted; the user decides at launch, Claude only
+decides when. **Rejected.** Trusting Claude's request alone; allowing it
+when the user's own keystrokes contained "poweroff" (magic, easy to trip).
+**Source.** User, 2026-12-09, choosing "Opt-in at launch" when asked.
+
+## D8 · 2026-12-09 · CI is one minimal job on pushes to main
+
+**Decision.** One workflow, one Linux job (fmt, clippy, tests), on push to
+`main` with docs and plans ignored, `concurrency` cancel and a 15-minute
+timeout. No `pull_request` trigger, no matrix, no musl release build in CI
+(that comes with the tag-only release workflow in M5); rustdoc and
+`cargo deny` stay in the local release lane. **Why.** The user is on GitHub
+Free and this repository is private: Actions minutes are a monthly quota.
+**Rejected.** The first workflow (two jobs: checks plus a musl release
+build, also on pull requests). **Source.** User, 2026-12-09: "github runner
+quota is important, we need to keep the workflows as minimal as possible and
+we should run as less there as possible"; the same rule went into
+agentic-workflow's template.
+
+## D7 · 2026-12-09 · One audited unsafe module for the pty
+
+**Decision.** The workspace lint is `unsafe_code = "deny"` (was `forbid`);
+the single exception is the pty spawn module, `#[allow(unsafe_code)]` on the
+`pre_exec` closure that calls `setsid` and `TIOCSCTTY`, with a SAFETY
+comment, and only async-signal-safe calls after fork. **Why.** The session
+must have the pty as its controlling terminal (job control, `SIGWINCH`,
+`/dev/tty`); std's `pre_exec` is the only way and it is unsafe. One audited
+block keeps the binary small and dependency-free there. **Rejected.**
+`portable-pty` (more dependencies, larger binary for the same few calls);
+`setsid --ctty` from util-linux (an extra process and an external
+dependency at every launch). **Source.** User, 2026-12-09, choosing "One
+audited unsafe" when asked.
 
 ## D6 · 2026-12-09 · Own repository, scaffolded with agentic-workflow
 

@@ -9,6 +9,11 @@ publish.workspace = true
 
 [dependencies]
 claude-autopilot-core.workspace = true
+rustix.workspace = true
+signal-hook.workspace = true
+
+[dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true
