@@ -7,6 +7,7 @@ use std::fmt;
 use serde_json::{Value, json};
 
 use crate::hook::{Hook, HookError};
+use crate::request::Compact;
 use crate::snapshot::Snapshot;
 
 /// The longest message line, in bytes, newline included. Clients send only
@@ -33,10 +34,16 @@ pub enum Event {
 }
 
 /// What a client asks the wrapper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// The state, the last snapshot's figures and the log path; changes nothing.
     Status,
+    /// Compact, then continue or wait.
+    Compact(Compact),
+    /// Drop the pending request, any wait and any poweroff.
+    Cancel,
+    /// Power off after the work ends.
+    Poweroff,
 }
 
 /// Why a message line was refused.
@@ -90,6 +97,11 @@ impl Message {
             }
             (None, Some(r)) => match r.as_str() {
                 Some("status") => Ok(Message::Request(Request::Status)),
+                Some("cancel") => Ok(Message::Request(Request::Cancel)),
+                Some("poweroff") => Ok(Message::Request(Request::Poweroff)),
+                Some("compact") => Compact::from_json(&v)
+                    .map(|c| Message::Request(Request::Compact(c)))
+                    .ok_or(ProtocolError::Unknown),
                 _ => Err(ProtocolError::Unknown),
             },
             _ => Err(ProtocolError::Unknown),
@@ -111,11 +123,13 @@ pub fn snapshot_line(raw: &Value) -> String {
 
 /// The line a client sends for a request.
 #[must_use]
-pub fn request_line(r: Request) -> String {
-    let name = match r {
-        Request::Status => "status",
-    };
-    line(&json!({ "request": name }))
+pub fn request_line(r: &Request) -> String {
+    match r {
+        Request::Status => line(&json!({"request": "status"})),
+        Request::Compact(c) => line(&c.to_json()),
+        Request::Cancel => line(&json!({"request": "cancel"})),
+        Request::Poweroff => line(&json!({"request": "poweroff"})),
+    }
 }
 
 /// The wrapper's answer to one message.
@@ -125,6 +139,10 @@ pub enum Reply {
     Ok,
     /// The answer to `status`.
     Status(Value),
+    /// A request accepted: what will happen.
+    Accepted(String),
+    /// What a hook prints, exactly.
+    Print(String),
     /// Refused, with the reason.
     Error(String),
 }
@@ -136,6 +154,8 @@ impl Reply {
         line(&match self {
             Reply::Ok => json!({"ok": true}),
             Reply::Status(s) => json!({"ok": true, "status": s}),
+            Reply::Accepted(m) => json!({"ok": true, "message": m}),
+            Reply::Print(p) => json!({"ok": true, "print": p}),
             Reply::Error(e) => json!({"ok": false, "error": e}),
         })
     }
@@ -151,9 +171,18 @@ impl Reply {
         let v: Value =
             serde_json::from_slice(line).map_err(|e| ProtocolError::Json(e.to_string()))?;
         match v.get("ok").and_then(Value::as_bool) {
-            Some(true) => Ok(v
-                .get("status")
-                .map_or(Reply::Ok, |s| Reply::Status(s.clone()))),
+            Some(true) => {
+                let text = |k| v.get(k).and_then(Value::as_str).map(str::to_owned);
+                Ok(if let Some(s) = v.get("status") {
+                    Reply::Status(s.clone())
+                } else if let Some(m) = text("message") {
+                    Reply::Accepted(m)
+                } else if let Some(p) = text("print") {
+                    Reply::Print(p)
+                } else {
+                    Reply::Ok
+                })
+            }
             Some(false) => Ok(Reply::Error(
                 v.get("error")
                     .and_then(Value::as_str)
@@ -202,11 +231,15 @@ mod tests {
         let both = br#"{"event":"hook","request":"status"}"#;
         assert_eq!(Message::parse(both), Err(ProtocolError::Unknown));
         assert_eq!(
-            Message::parse(request_line(Request::Status).as_bytes()),
+            Message::parse(request_line(&Request::Status).as_bytes()),
             Ok(Message::Request(Request::Status))
         );
         assert_eq!(
-            Message::parse(br#"{"request":"poweroff"}"#),
+            Message::parse(br#"{"request":"reboot"}"#),
+            Err(ProtocolError::Unknown)
+        );
+        assert_eq!(
+            Message::parse(br#"{"request":"compact","then":"continue"}"#),
             Err(ProtocolError::Unknown)
         );
     }
@@ -226,6 +259,8 @@ mod tests {
         for r in [
             Reply::Ok,
             Reply::Status(json!({"state": "Idle"})),
+            Reply::Accepted("queued".into()),
+            Reply::Print(String::new()),
             Reply::Error("no".into()),
         ] {
             assert_eq!(Reply::parse(r.to_line().as_bytes()), Ok(r));

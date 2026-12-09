@@ -6,9 +6,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- M2 done 2026-12-09 (control socket, hooks, status line, planner skeleton, log; live-checked, D15). M1 done; v0.1.0 released (M1 only).
-- Next milestone: M3 (see `plans/roadmap.md`); not opened. M2 pushed to GitHub.
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D15. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4).
+- M3 done 2026-12-09 (requests, typing, compaction, notices, waits, agentic-workflow integration; live-checked). M2, M1 done; v0.1.0 released (M1 only).
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D16. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4), B3 (transcript check before a retype).
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight
@@ -17,8 +16,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. Open M3 (`milestone` skill).
+1. Open M4 (usage limits, account switching): `milestone` skill.
 
 ## Waiting on the user
 
-- None.
+- Push of `main` (M3 merged locally) and of agentic-workflow's a356a9d.

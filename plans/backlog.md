@@ -1,6 +1,6 @@
 # Backlog
 
-**Max item: B2**: the highest number ever assigned. A new item takes the
+**Max item: B3**: the highest number ever assigned. A new item takes the
 next number and updates this line in the same edit. Numbers are never reused.
 
 Open questions, gaps, friction, bugs and ideas that are not milestone tasks.
@@ -38,5 +38,16 @@ limit and watch whether Claude Code continues by itself after the reset.
 If it does, the wrapper must treat Claude Code's own continue as a turn
 (no double continue, I3), or the user sets the key in their user settings
 (a decision for the user: the wrapper never edits them).
+
+### B3 · Retype a command the session never received
+
+A typed `/compact` or message with no reaction (no `PreCompact` in 60 s,
+no `UserPromptSubmit` in 30 s) is dropped with a failure notice and never
+retyped (D16). Overnight that can leave a session stopped until Claude's
+next turn asks again, which may not come. **Candidate fix:** read the
+session's transcript (`transcript_path`) after the deadline; if its last
+user entry is older than the typing and does not hold the text, retype
+once. Needs a probe of the transcript format first; retype only on a
+positive "not received", never on a parse failure.
 
 ## Parked

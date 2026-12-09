@@ -64,6 +64,15 @@ In Codex, give the same keep/drop text to its compaction flow; if
 `/compact` takes no arguments there, the detail stays in `.tmp/handoff.md`
 and the instruction is `/compact` alone.
 
+Under claude-autopilot (`CLAUDE_AUTOPILOT_SOCK` is set) nobody is there to
+type the line: write the same Keep/Drop text (without `/compact`) to
+`.tmp/compact.md` and, from the repository root, run
+`claude-autopilot request compact --file .tmp/compact.md`, then end the
+turn. Exit 0: the wrapper types `/compact` once Claude is idle, hands it
+these instructions, and afterwards types a message to read
+`.tmp/handoff.md` and continue. Any other exit: report its message and
+give the `/compact` line as usual.
+
 When the task is complete instead: record the outcome (state file,
 milestone file or archived backlog item), archive the handoff rather than
 writing a new one, and give no `/compact` instruction.

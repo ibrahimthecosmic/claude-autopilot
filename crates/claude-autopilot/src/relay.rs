@@ -135,6 +135,12 @@ fn relay(
                 Err(_) => stdin_open = false,
             }
         }
+        if let Some(c) = control.as_deref_mut() {
+            let typed = c.take_typed();
+            if !typed.is_empty() {
+                write_all(pty.master.as_fd(), &typed)?;
+            }
+        }
         for (i, (sig, rx)) in pipes.iter().enumerate() {
             if !ready[1 + i] {
                 continue;

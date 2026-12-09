@@ -6,13 +6,17 @@ limit.
 
 > **Status: in development.** `claude-autopilot` runs Claude Code under a
 > pty and passes everything through (keys, output, resize, Ctrl-C, exit
-> code). It also listens: hooks and your own status line report to it, it
-> tracks whether Claude is working, logs every event, and
+> code). Hooks and your own status line report to it, and
 > `claude-autopilot status` shows the session's state, context and usage
-> windows. It takes no action yet. Ctrl-Z does not suspend the session
-> (known, being worked on). The design is in [specs/autopilot.md](specs/autopilot.md)
-> and the build order in [plans/roadmap.md](plans/roadmap.md). This README
-> describes how it will be used; each section says which milestone delivers it.
+> windows. It compacts on request: Claude asks with
+> `claude-autopilot request compact`, the wrapper types `/compact` when
+> Claude is idle, hands the compaction Claude's instructions and types
+> "continue" afterwards, or with `--then wait` waits for a process to exit,
+> a file to appear or a timeout. Past the handoff threshold it tells Claude
+> to hand off. Usage limits and account switching come next; poweroff
+> after that. Ctrl-Z does not suspend the session (known, being worked
+> on). The design is in [specs/autopilot.md](specs/autopilot.md) and the
+> build order in [plans/roadmap.md](plans/roadmap.md).
 
 ## What it does
 

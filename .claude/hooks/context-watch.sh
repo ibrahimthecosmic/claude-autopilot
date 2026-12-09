@@ -9,6 +9,9 @@
 # response's input tokens (fresh, cache read, cache written), which is what
 # the status line shows. HANDOFF_AT=0 turns it off. Never blocks anything.
 input=$(cat)
+# claude-autopilot watches the context itself and tells the agent through
+# its own hooks; a second notice would only repeat it.
+[ -n "${CLAUDE_AUTOPILOT_SOCK:-}" ] && exit 0
 root=$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null) || root="${CLAUDE_PROJECT_DIR:-.}"
 cd "$root" || exit 0
 HANDOFF_AT=350k; CONTEXT_WINDOW=400000

@@ -9,6 +9,9 @@ pub struct Keys {
     pub interrupt: bool,
     /// Any other key or paste.
     pub other: bool,
+    /// The last key of the read is Enter (`\r`): the input line was
+    /// submitted, so it is clean.
+    pub enter_last: bool,
 }
 
 const ESC: u8 = 0x1b;
@@ -28,16 +31,19 @@ pub fn classify(input: &[u8]) -> Keys {
         match input[i] {
             CTRL_C => {
                 k.interrupt = true;
+                k.enter_last = false;
                 i += 1;
             }
             ESC => match input.get(i + 1) {
                 None | Some(&ESC) => {
                     k.interrupt = true;
+                    k.enter_last = false;
                     i += 1;
                 }
                 Some(b'[') => {
                     let (len, key) = csi(&input[i..]);
                     k.other |= key;
+                    k.enter_last &= !key;
                     i += len;
                 }
                 Some(b']' | b'P' | b'_' | b'^') => {
@@ -47,11 +53,13 @@ pub fn classify(input: &[u8]) -> Keys {
                 Some(_) => {
                     // SS3 (`ESC O x`: F1–F4, keypad) or Alt+key.
                     k.other = true;
+                    k.enter_last = false;
                     i += 2 + usize::from(input[i + 1] == b'O' && i + 2 < input.len());
                 }
             },
-            _ => {
+            b => {
                 k.other = true;
+                k.enter_last = b == b'\r';
                 i += 1;
             }
         }
@@ -112,7 +120,11 @@ mod tests {
     use super::*;
 
     fn k(interrupt: bool, other: bool) -> Keys {
-        Keys { interrupt, other }
+        Keys {
+            interrupt,
+            other,
+            enter_last: false,
+        }
     }
 
     #[test]
@@ -124,12 +136,21 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(classify(b"hello\r"), k(false, true));
+        assert_eq!(classify(b"hello"), k(false, true));
         assert_eq!(classify(b"\x1b[A"), k(false, true)); // up
         assert_eq!(classify(b"\x1b[15~"), k(false, true)); // F5
         assert_eq!(classify(b"\x1bOP"), k(false, true)); // F1
         assert_eq!(classify(b"\x1bx"), k(false, true)); // Alt-x
         assert_eq!(classify(b"\x1b[200~text\x1b[201~"), k(false, true)); // paste
+    }
+
+    #[test]
+    fn enter_last_only_when_nothing_follows_it() {
+        assert!(classify(b"hello\r").enter_last);
+        assert!(classify(b"\r\x1b[O").enter_last); // a report after it is no key
+        assert!(!classify(b"\rx").enter_last);
+        assert!(!classify(b"\r\x1b[A").enter_last);
+        assert!(!classify(b"\r\x03").enter_last);
     }
 
     #[test]

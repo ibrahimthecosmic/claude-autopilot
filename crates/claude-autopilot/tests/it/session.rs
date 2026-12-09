@@ -4,25 +4,30 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::harness::{Wrapped, ask, fake_claude, start};
+use crate::harness::{Wrapped, ask, fake_claude, start_with};
 
 /// A wrapped fake claude, and the settings file the wrapper gave it.
-struct Session {
-    w: Wrapped,
-    sock: String,
-    settings: Value,
+pub struct Session {
+    pub w: Wrapped,
+    pub sock: String,
+    pub settings: Value,
     runs: usize,
 }
 
 impl Session {
     fn start(name: &str, project_settings: Option<&str>) -> Self {
+        Self::start_with(name, project_settings, &[])
+    }
+
+    /// [`Self::start`], with extra environment for the wrapper.
+    pub fn start_with(name: &str, project_settings: Option<&str>, env: &[(&str, &str)]) -> Self {
         let fake = fake_claude(name);
         if let Some(body) = project_settings {
             let dir = fake.parent().expect("test dir").join(".claude");
             std::fs::create_dir_all(&dir).expect("test dir");
             std::fs::write(dir.join("settings.json"), body).expect("test dir");
         }
-        let mut w = start(&fake, &[], 24, 80);
+        let mut w = start_with(&fake, &[], 24, 80, env);
         let sock = w.sock();
         let args = w.printed("ARGS");
         let path = args
@@ -40,7 +45,7 @@ impl Session {
 
     /// Runs `command` in the fake with `input` on its stdin, as Claude Code
     /// runs a hook or the status line, and waits until it has finished.
-    fn run(&mut self, command: &str, input: &Value) {
+    pub fn run(&mut self, command: &str, input: &Value) {
         self.runs += 1;
         let file = self.w.dir.join(format!("in-{}.json", self.runs));
         std::fs::write(&file, input.to_string()).expect("test dir");
@@ -57,7 +62,7 @@ impl Session {
     }
 
     /// Runs the wrapper's hook for `event`, as its settings name it.
-    fn hook(&mut self, event: &str, input: &Value) {
+    pub fn hook(&mut self, event: &str, input: &Value) {
         let groups = self.settings["hooks"][event]
             .as_array()
             .expect("a hook for every event");
@@ -70,21 +75,21 @@ impl Session {
         self.run(&cmd, &input);
     }
 
-    fn status(&self) -> Value {
+    pub fn status(&self) -> Value {
         let reply = ask(&self.sock, "{\"request\":\"status\"}\n");
         let v: Value = serde_json::from_str(&reply).expect("reply is JSON");
         assert_eq!(v["ok"], true, "{reply}");
         v["status"].clone()
     }
 
-    fn state(&self) -> String {
+    pub fn state(&self) -> String {
         self.status()["state"]
             .as_str()
             .expect("state is text")
             .to_owned()
     }
 
-    fn exit(mut self) {
+    pub fn exit(mut self) {
         self.w.send(b"exit\r");
         assert_eq!(self.w.exit_code().expect("wait"), 7);
     }

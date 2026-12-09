@@ -7,16 +7,19 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSliceMut, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use claude_autopilot_core::config::{self, Config};
 use claude_autopilot_core::keys;
-use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer};
+use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer, Watch};
 use claude_autopilot_core::protocol::{Event, MAX_LINE, Message, Reply, Request};
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
 use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
 };
@@ -24,6 +27,7 @@ use rustix::time::{
 use crate::log::Log;
 use crate::runtime;
 use crate::settings;
+use crate::watch::{Fired, Watches};
 
 /// Environment variable naming the control socket in the session.
 pub const SOCK_VAR: &str = "CLAUDE_AUTOPILOT_SOCK";
@@ -31,6 +35,11 @@ pub const SOCK_VAR: &str = "CLAUDE_AUTOPILOT_SOCK";
 const MAX_CONNS: usize = 16;
 /// How long a client has to send its message line.
 const READ_DEADLINE: Duration = Duration::from_secs(1);
+
+/// The wall clock, Unix seconds: what wait timeouts are measured on.
+fn wall_now() -> i64 {
+    rustix::time::clock_gettime(ClockId::Realtime).tv_sec
+}
 
 /// The current `CLOCK_BOOTTIME` reading: the planner's `now`.
 fn boot_now() -> Duration {
@@ -45,6 +54,8 @@ struct Conn {
     stream: UnixStream,
     buf: Vec<u8>,
     deadline: Duration,
+    /// Descriptors that came with the message (a `--wait-pid` pidfd).
+    fds: Vec<OwnedFd>,
 }
 
 /// What reading a connection gave.
@@ -68,6 +79,12 @@ pub struct Control {
     log: Log,
     timer: OwnedFd,
     deadlines: BTreeMap<Timer, Duration>,
+    /// Bytes the planner typed, for the relay to write to the pty.
+    typed: Vec<u8>,
+    /// The pidfd of the pending compact request's `--wait-pid`.
+    request_pidfd: Option<OwnedFd>,
+    /// The armed wait's watches.
+    watches: Watches,
     cwd: String,
     settings_file: Option<PathBuf>,
 }
@@ -97,7 +114,7 @@ impl Control {
             real.display()
         ));
         log.line(&format!("cwd {cwd}"));
-        log.line("settings: built-in defaults");
+        let config = load_config(Path::new(&cwd), &mut log);
         log.line("poweroff: not allowed");
         let dir = runtime::dir();
         if let Err(reason) = runtime::ensure(&dir) {
@@ -130,10 +147,13 @@ impl Control {
                     listener,
                     sock,
                     conns: Vec::new(),
-                    planner: Planner::new(),
+                    planner: Planner::with_config(config),
                     log,
                     timer,
                     deadlines: BTreeMap::new(),
+                    typed: Vec::new(),
+                    request_pidfd: None,
+                    watches: Watches::default(),
                     cwd,
                     settings_file: None,
                 })
@@ -167,13 +187,14 @@ impl Control {
     }
 
     /// The descriptors to poll for input, in the order [`Self::on_ready`]
-    /// expects them: the timer, the listener (while there is room), then
-    /// each connection.
+    /// expects them: the timer, the listener (while there is room), the
+    /// wait's watches, then each connection.
     pub fn poll_fds(&self) -> Vec<BorrowedFd<'_>> {
         let mut v = vec![self.timer.as_fd()];
         if self.accepting() {
             v.push(self.listener.as_fd());
         }
+        v.extend(self.watches.poll_fds());
         v.extend(self.conns.iter().map(|c| c.stream.as_fd()));
         v
     }
@@ -194,10 +215,14 @@ impl Control {
         let mut it = ready.iter().copied();
         let timer_ready = it.next().unwrap_or(false);
         let listener_ready = accepting && it.next().unwrap_or(false);
+        let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
         let conn_ready: Vec<bool> = it.collect();
 
         if timer_ready {
             self.on_timer();
+        }
+        for f in self.watches.on_ready(&watch_ready) {
+            self.fired(f);
         }
         // Connections first, so a full table frees room before accepting.
         // From the last down: swap_remove moves an already handled one.
@@ -226,9 +251,17 @@ impl Control {
         let k = keys::classify(bytes);
         if k.interrupt {
             self.apply(Input::Key(Key::Interrupt));
+        }
+        if k.enter_last {
+            self.apply(Input::Key(Key::Enter));
         } else if k.other {
             self.apply(Input::Key(Key::Other));
         }
+    }
+
+    /// What the planner typed since the last call, already logged (I3).
+    pub fn take_typed(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.typed)
     }
 
     /// The session exited with `code`.
@@ -247,6 +280,7 @@ impl Control {
                         stream,
                         buf: Vec::new(),
                         deadline: boot_now() + READ_DEADLINE,
+                        fds: Vec::new(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -266,7 +300,8 @@ impl Control {
                 true
             }
             ReadOutcome::Line(line) => {
-                let reply = self.handle(&line);
+                let fd = self.conns[i].fds.pop();
+                let reply = self.handle(&line, fd);
                 // A reply is far smaller than a socket buffer, so one
                 // non-blocking write sends it; a client that is gone or
                 // does not read loses it.
@@ -276,22 +311,47 @@ impl Control {
         }
     }
 
-    fn handle(&mut self, line: &[u8]) -> Reply {
+    fn handle(&mut self, line: &[u8], fd: Option<OwnedFd>) -> Reply {
         match Message::parse(line) {
             Err(e) => {
                 self.log.line(&format!("message refused: {e}"));
                 Reply::Error(e.to_string())
             }
-            Ok(Message::Event(Event::Hook(h))) => {
-                self.apply(Input::Hook(h));
-                Reply::Ok
-            }
-            Ok(Message::Event(Event::Snapshot(s))) => {
-                self.apply(Input::Snapshot(s));
-                Reply::Ok
-            }
+            Ok(Message::Event(Event::Hook(h))) => self.apply(Input::Hook(h)),
+            Ok(Message::Event(Event::Snapshot(s))) => self.apply(Input::Snapshot(s)),
             Ok(Message::Request(Request::Status)) => Reply::Status(self.status()),
+            Ok(Message::Request(r)) => self.request(r, fd),
         }
+    }
+
+    /// A request: what only the wrapper can check (the pidfd came, the
+    /// wait file's directory exists), then the planner's answer; the pidfd
+    /// stays with the request the planner keeps.
+    fn request(&mut self, r: Request, fd: Option<OwnedFd>) -> Reply {
+        if let Request::Compact(c) = &r {
+            let refuse = if c.wait_pid.is_some() && fd.is_none() {
+                Some("--wait-pid came without its pidfd".to_owned())
+            } else if let Some(f) = &c.wait_file {
+                crate::request::parent_exists(f).err()
+            } else {
+                None
+            };
+            if let Some(why) = refuse {
+                self.log.line(&format!("compact request rejected: {why}"));
+                return Reply::Error(why);
+            }
+        }
+        let compact = matches!(r, Request::Compact(_));
+        let cancel = matches!(r, Request::Cancel);
+        let reply = self.apply(Input::Request(r));
+        if matches!(reply, Reply::Accepted(_)) {
+            if compact {
+                self.request_pidfd = fd;
+            } else if cancel {
+                self.request_pidfd = None;
+            }
+        }
+        reply
     }
 
     fn status(&self) -> serde_json::Value {
@@ -304,9 +364,13 @@ impl Control {
         v
     }
 
-    fn apply(&mut self, input: Input) {
+    /// Feeds one input to the planner and performs its actions; returns the
+    /// planner's reply, else `Ok`.
+    fn apply(&mut self, input: Input) -> Reply {
         let actions = self.planner.on_event(input, boot_now());
         let mut rearm = false;
+        let mut reply = Reply::Ok;
+        let mut later = Vec::new();
         for a in actions {
             match a {
                 Action::Log(text) => self.log.line(&text),
@@ -314,11 +378,43 @@ impl Control {
                     self.deadlines.insert(kind, at);
                     rearm = true;
                 }
+                Action::Reply(r) => reply = r,
+                Action::Write(bytes) => self.typed.extend_from_slice(&bytes),
+                Action::Watch(Watch::Pid(pid)) => match self.request_pidfd.take() {
+                    Some(fd) => self.watches.pid(pid, fd),
+                    // The request is refused without its pidfd, so this
+                    // cannot happen; the timeout still ends the wait.
+                    None => self
+                        .log
+                        .line(&format!("no pidfd for pid {pid}: not watched")),
+                },
+                Action::Watch(Watch::File(f)) => match self.watches.file(&f) {
+                    Ok(true) => later.push(Fired::File(f)),
+                    Ok(false) => {}
+                    Err(e) => self
+                        .log
+                        .line(&format!("{e}; the timeout still ends the wait")),
+                },
+                Action::Unwatch => self.watches.clear(),
             }
         }
         if rearm {
             self.arm();
         }
+        // The planner is not re-entered while its actions run.
+        for f in later {
+            self.fired(f);
+        }
+        reply
+    }
+
+    /// A watch fired: tells the planner.
+    fn fired(&mut self, f: Fired) {
+        let input = match f {
+            Fired::Pid(pid) => Input::PidExited(pid),
+            Fired::File(path) => Input::FileAppeared(path),
+        };
+        self.apply(input);
     }
 
     fn on_timer(&mut self) {
@@ -333,7 +429,12 @@ impl Control {
             .collect();
         for kind in due {
             self.deadlines.remove(&kind);
-            self.apply(Input::Timer(kind));
+            let input = if kind == Timer::Wall {
+                Input::Wall(wall_now())
+            } else {
+                Input::Timer(kind)
+            };
+            self.apply(input);
         }
         self.arm();
     }
@@ -393,6 +494,7 @@ fn bind(path: &Path) -> io::Result<UnixListener> {
 
 fn read_conn(c: &mut Conn) -> ReadOutcome {
     let mut chunk = [0u8; 8192];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     loop {
         if let Some(nl) = c.buf.iter().position(|&b| b == b'\n') {
             c.buf.truncate(nl);
@@ -401,15 +503,60 @@ fn read_conn(c: &mut Conn) -> ReadOutcome {
         if c.buf.len() > MAX_LINE {
             return ReadOutcome::TooLong;
         }
-        match c.stream.read(&mut chunk) {
+        let mut cmsg = RecvAncillaryBuffer::new(&mut space);
+        let got = rustix::net::recvmsg(
+            &c.stream,
+            &mut [IoSliceMut::new(&mut chunk)],
+            &mut cmsg,
+            RecvFlags::CMSG_CLOEXEC,
+        );
+        for msg in cmsg.drain() {
+            if let RecvAncillaryMessage::ScmRights(fds) = msg {
+                c.fds.extend(fds);
+            }
+        }
+        match got.map(|r| r.bytes) {
             Ok(0) if c.buf.is_empty() => return ReadOutcome::Closed,
             // A client may end its message by closing instead of a newline.
             Ok(0) => return ReadOutcome::Line(std::mem::take(&mut c.buf)),
             Ok(n) => c.buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(rustix::io::Errno::INTR) => {}
             Err(_) => return ReadOutcome::Pending,
         }
     }
+}
+
+/// The configuration from the environment, the user's config file and
+/// the project's `.claude/aw/config`; each value logged with its source.
+fn load_config(cwd: &Path, log: &mut Log) -> Config {
+    let user_path = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|d| d.join("claude-autopilot/config"));
+    let mut read = |path: Option<PathBuf>| -> Option<String> {
+        let path = path?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                log.line(&format!("config {} unreadable: {e}", path.display()));
+                None
+            }
+        }
+    };
+    let user = read(user_path);
+    let aw = read(Some(cwd.join(".claude/aw/config")));
+    let env = |k: &str| std::env::var(k).ok();
+    let (cfg, lines) = config::read(&config::Sources {
+        env: Some(&env),
+        user_file: user.as_deref(),
+        aw_file: aw.as_deref(),
+    });
+    for l in lines {
+        log.line(&l);
+    }
+    cfg
 }
 
 #[cfg(test)]

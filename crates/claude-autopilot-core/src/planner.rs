@@ -3,7 +3,21 @@
 //! No I/O and no clock: `now` is an argument (`CLOCK_BOOTTIME` since an
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
-//! Spec: specs/autopilot.md "Turn state", "Planner (core, pure)".
+//! Typing and the compaction flow live in `typing`, notices in `notices`,
+//! waits in `waits`.
+//! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
+//! "Planner (core, pure)".
+
+mod notices;
+mod typing;
+mod waits;
+
+pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
+pub use typing::{
+    COMPACT_CAP, COMPACT_REACTION, ENTER_DELAY, FALLBACK_INSTRUCTIONS, MESSAGE_REACTION,
+    continue_message,
+};
+pub use waits::{WALL_CHECK, Watch, wake_message};
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -11,8 +25,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::field::Field;
-use crate::hook::{Hook, HookKind};
+use crate::hook::{Hook, HookKind, Source};
+use crate::protocol::{Reply, Request};
+use crate::request::Compact;
 use crate::snapshot::Snapshot;
 
 /// How long after the last hook event a Settling session counts as Idle.
@@ -31,6 +48,8 @@ pub enum TurnState {
     Settling,
     /// Nothing is running.
     Idle,
+    /// A compaction is running.
+    Compacting,
 }
 
 impl fmt::Display for TurnState {
@@ -40,6 +59,7 @@ impl fmt::Display for TurnState {
             TurnState::Busy => "Busy",
             TurnState::Settling => "Settling",
             TurnState::Idle => "Idle",
+            TurnState::Compacting => "Compacting",
         })
     }
 }
@@ -51,6 +71,16 @@ pub enum Timer {
     Settle,
     /// The point a Busy state becomes long.
     LongBusy,
+    /// The time rules for typing may hold: check again.
+    Type,
+    /// Press Enter after typed text.
+    Enter,
+    /// A typed command's reaction is overdue.
+    Reaction,
+    /// A compaction has run too long.
+    CompactCap,
+    /// Read the wall clock: the wrapper answers with [`Input::Wall`].
+    Wall,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -58,6 +88,8 @@ pub enum Timer {
 pub enum Key {
     /// Esc or Ctrl-C: interrupts a running turn.
     Interrupt,
+    /// Keys ending with Enter: the input line was submitted.
+    Enter,
     /// Any other key.
     Other,
 }
@@ -73,15 +105,38 @@ pub enum Input {
     Key(Key),
     /// A timer the planner armed has fired.
     Timer(Timer),
+    /// A request from a client; the planner's answer is a [`Action::Reply`].
+    Request(Request),
+    /// The wall clock, Unix seconds: the answer to [`Timer::Wall`].
+    Wall(i64),
+    /// A watched process exited.
+    PidExited(i32),
+    /// A watched path appeared.
+    FileAppeared(String),
 }
 
 /// What the planner asks the wrapper to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Write one line to the log.
     Log(String),
     /// Arm (or move) the timer of this kind to fire at this instant.
     SetTimer(Timer, Duration),
+    /// Answer the message being handled (at most one per input).
+    Reply(Reply),
+    /// Write these bytes to the session's terminal, as typed keys.
+    Write(Vec<u8>),
+    /// Start watching for a wait.
+    Watch(Watch),
+    /// Stop every watch.
+    Unwatch,
+}
+
+/// A running compaction: how it started, and the state it interrupted.
+#[derive(Debug, Clone, Copy)]
+struct Compaction {
+    auto: bool,
+    from: TurnState,
 }
 
 /// The planner's state.
@@ -98,6 +153,23 @@ pub struct Planner {
     foreign_logged: BTreeSet<String>,
     background_tasks: usize,
     session_crons: usize,
+    pending: Option<Compact>,
+    compaction: Option<Compaction>,
+    compacting_since: Duration,
+    config: Config,
+    last_hook_at: Duration,
+    last_key_at: Option<Duration>,
+    line_dirty: bool,
+    vim_logged: bool,
+    typing: Option<typing::Typing>,
+    awaiting: Option<typing::Awaiting>,
+    next_message: Option<String>,
+    active: Option<Compact>,
+    last_compact_typed_at: Option<Duration>,
+    handoff_line: Option<String>,
+    notices: Vec<notices::Notice>,
+    context_step: Option<u64>,
+    wait: Option<waits::Wait>,
 }
 
 impl Default for Planner {
@@ -107,9 +179,16 @@ impl Default for Planner {
 }
 
 impl Planner {
-    /// A planner for a session that has not started yet.
+    /// A planner for a session that has not started yet, with the default
+    /// configuration.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_config(Config::default())
+    }
+
+    /// A planner for a session that has not started yet.
+    #[must_use]
+    pub fn with_config(config: Config) -> Self {
         Planner {
             state: TurnState::Starting,
             session_id: None,
@@ -122,6 +201,23 @@ impl Planner {
             foreign_logged: BTreeSet::new(),
             background_tasks: 0,
             session_crons: 0,
+            pending: None,
+            compaction: None,
+            compacting_since: Duration::ZERO,
+            config,
+            last_hook_at: Duration::ZERO,
+            last_key_at: None,
+            line_dirty: false,
+            vim_logged: false,
+            typing: None,
+            awaiting: None,
+            next_message: None,
+            active: None,
+            last_compact_typed_at: None,
+            handoff_line: None,
+            notices: Vec::new(),
+            context_step: None,
+            wait: None,
         }
     }
 
@@ -143,21 +239,45 @@ impl Planner {
         self.snapshot.as_ref()
     }
 
+    /// The pending compact request.
+    #[must_use]
+    pub fn pending(&self) -> Option<&Compact> {
+        self.pending.as_ref()
+    }
+
+    /// Failure notices not yet delivered.
+    #[must_use]
+    pub fn failures(&self) -> Vec<&str> {
+        self.notices
+            .iter()
+            .filter(|n| n.kind == notices::Kind::Failure)
+            .map(|n| n.text.as_str())
+            .collect()
+    }
+
     /// Takes one input at `now` and returns what to do, in order.
     pub fn on_event(&mut self, input: Input, now: Duration) -> Vec<Action> {
         let mut out = Vec::new();
         match input {
             Input::Hook(h) => self.on_hook(&h, now, &mut out),
             Input::Snapshot(s) => self.on_snapshot(s, now, &mut out),
-            Input::Key(Key::Interrupt) if self.state == TurnState::Busy => {
-                self.settle(now, "interrupt key", &mut out);
+            Input::Key(k) => {
+                self.last_key_at = Some(now);
+                match k {
+                    Key::Interrupt if self.state == TurnState::Busy => {
+                        self.settle(now, "interrupt key", &mut out);
+                    }
+                    Key::Interrupt => {}
+                    Key::Enter => self.line_dirty = false,
+                    Key::Other => self.line_dirty = true,
+                }
             }
-            Input::Key(_) => {}
             Input::Timer(Timer::Settle) => {
                 if self.state == TurnState::Settling && now >= self.settle_at {
                     self.go(TurnState::Idle, "settled", &mut out);
                 }
             }
+            Input::Request(r) => self.on_request(r, &mut out),
             Input::Timer(Timer::LongBusy) => {
                 if let Some(since) = self.busy_since
                     && self.state == TurnState::Busy
@@ -171,20 +291,97 @@ impl Planner {
                     )));
                 }
             }
+            Input::Timer(Timer::Enter) => self.on_enter(now, &mut out),
+            Input::Timer(Timer::Reaction) => self.on_reaction_deadline(now, &mut out),
+            Input::Timer(Timer::CompactCap) => self.on_compact_cap(now, &mut out),
+            // Type only re-checks (below); the wrapper answers Wall with
+            // the wall clock instead.
+            Input::Timer(Timer::Type | Timer::Wall) => {}
+            Input::Wall(wall) => self.on_wall(wall, now, &mut out),
+            Input::PidExited(pid) => self.on_pid_exit(pid, &mut out),
+            Input::FileAppeared(path) => self.on_file(&path, &mut out),
         }
+        self.try_type(now, &mut out);
         out
     }
 
     /// The state for `status`: unknown is `null`.
     #[must_use]
     pub fn status_json(&self) -> Value {
+        let state = if self.state == TurnState::Idle && self.wait.is_some() {
+            "Waiting".to_owned()
+        } else {
+            self.state.to_string()
+        };
         json!({
-            "state": self.state.to_string(),
+            "state": state,
             "session_id": self.session_id,
             "snapshot": self.snapshot.as_ref().map(Snapshot::to_json),
             "background_tasks": self.background_tasks,
             "session_crons": self.session_crons,
+            "request": self.pending.as_ref().map(Compact::summary),
+            "wait": self.wait_summary(),
+            "notices": self.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         })
+    }
+
+    fn on_request(&mut self, r: Request, out: &mut Vec<Action>) {
+        let reply = match r {
+            Request::Status => Reply::Status(self.status_json()),
+            Request::Compact(c) => self.on_compact(c, out),
+            Request::Cancel => {
+                let mut gone = Vec::new();
+                if let Some(old) = self.pending.take() {
+                    gone.push(old.summary());
+                }
+                if let Some(w) = self.disarm_wait(out) {
+                    gone.push(w);
+                }
+                if gone.is_empty() {
+                    out.push(Action::Log("cancel with nothing pending".into()));
+                    Reply::Accepted("nothing to cancel".into())
+                } else {
+                    let what = gone.join(", ");
+                    out.push(Action::Log(format!("cancelled: {what}")));
+                    Reply::Accepted(format!("cancelled {what}"))
+                }
+            }
+            Request::Poweroff => {
+                out.push(Action::Log(
+                    "poweroff request rejected: not available".into(),
+                ));
+                Reply::Error("poweroff is not available in this version".into())
+            }
+        };
+        out.push(Action::Reply(reply));
+    }
+
+    fn on_compact(&mut self, c: Compact, out: &mut Vec<Action>) -> Reply {
+        let reject = |why: String, out: &mut Vec<Action>| {
+            out.push(Action::Log(format!("compact request rejected: {why}")));
+            Reply::Error(why)
+        };
+        if self.state == TurnState::Compacting {
+            return reject("a compaction is running; ask again after it".into(), out);
+        }
+        if let Err(why) = c.check() {
+            return reject(why, out);
+        }
+        out.push(Action::Log(format!("request accepted: {}", c.summary())));
+        self.clear_notice(notices::Kind::Context, "the compact request arrived", out);
+        let mut msg = String::new();
+        if let Some(old) = self.pending.replace(c) {
+            out.push(Action::Log(format!("request replaced: {}", old.summary())));
+            msg.push_str("replaced the pending compact request; ");
+        }
+        if let Some(w) = self.disarm_wait(out) {
+            out.push(Action::Log(format!("the new request cancels {w}")));
+            msg.push_str("cancelled ");
+            msg.push_str(&w);
+            msg.push_str("; ");
+        }
+        msg.push_str("/compact will be typed when the session is idle");
+        Reply::Accepted(msg)
     }
 
     fn on_hook(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
@@ -207,8 +404,9 @@ impl Planner {
             }
             (Some(cur), _) if *cur == h.session_id => {}
             (Some(_), Some(source)) if source.adopts() => {
+                let dropped = self.drop_pending(out);
                 out.push(Action::Log(format!(
-                    "session {} adopted ({source}); nothing pending to drop",
+                    "session {} adopted ({source}); {dropped}",
                     h.session_id
                 )));
                 self.session_id = Some(h.session_id.clone());
@@ -220,18 +418,47 @@ impl Planner {
                 return;
             }
         }
+        self.last_hook_at = now;
         if h.agent_id.is_some() {
             // A subagent's tool calls say nothing about the main turn.
             return;
         }
         match &h.kind {
+            HookKind::UserPromptSubmit { prompt, .. } => {
+                self.line_dirty = false;
+                self.on_prompt(prompt, out);
+            }
+            HookKind::SessionStart {
+                source: Source::Clear,
+            } => self.line_dirty = false,
+            HookKind::PreCompact {
+                trigger,
+                custom_instructions,
+            } => {
+                self.on_precompact(trigger, custom_instructions.as_deref(), now, out);
+                return;
+            }
+            _ => {}
+        }
+        if self.state == TurnState::Compacting {
+            self.while_compacting(h, now, out);
+        } else {
+            self.turn_state(h, now, out);
+        }
+        self.hook_output(h, now, out);
+    }
+
+    /// The turn state from one main-thread hook event outside a compaction.
+    fn turn_state(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
+        match &h.kind {
+            HookKind::PreCompact { .. } => {}
             HookKind::UserPromptSubmit { .. } | HookKind::PreToolUse | HookKind::PostToolUse => {
                 self.busy(now, h.kind.name(), out);
             }
             HookKind::Stop {
                 background_tasks,
                 session_crons,
-                ..
+                stop_hook_active,
             } => {
                 self.background_tasks = *background_tasks;
                 self.session_crons = *session_crons;
@@ -240,7 +467,11 @@ impl Planner {
                         "turn ended with work in flight: {background_tasks} background tasks, {session_crons} session crons"
                     )));
                 }
-                self.settle(now, "Stop", out);
+                if self.block_stop(*stop_hook_active, now, out) {
+                    self.busy(now, "Stop blocked with a notice", out);
+                } else {
+                    self.settle(now, "Stop", out);
+                }
             }
             HookKind::StopFailure { .. } => self.settle(now, "StopFailure", out),
             HookKind::Notification { notification_type } if notification_type == "idle_prompt" => {
@@ -252,13 +483,67 @@ impl Planner {
             // Other events refresh a settle period: something still happens.
             HookKind::SessionStart { .. }
             | HookKind::Notification { .. }
-            | HookKind::PreCompact { .. }
             | HookKind::PostCompact => {
                 if self.state == TurnState::Settling {
                     self.settle(now, h.kind.name(), out);
                 }
             }
         }
+    }
+
+    /// Only the end of the compaction, or a failure, changes the state
+    /// while it runs.
+    fn while_compacting(&mut self, h: &Hook, now: Duration, out: &mut Vec<Action>) {
+        match &h.kind {
+            HookKind::PostCompact
+            | HookKind::SessionStart {
+                source: Source::Compact,
+            } => {
+                let why = format!("{} ends the compaction", h.kind.name());
+                self.end_compaction(&why, now, out);
+            }
+            HookKind::StopFailure { error } => {
+                self.fail_compaction(&format!("StopFailure {error}"), out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Drops the pending request and everything typed or due for this
+    /// conversation; says what went.
+    fn drop_pending(&mut self, out: &mut Vec<Action>) -> String {
+        let mut gone = Vec::new();
+        if let Some(c) = self.pending.take() {
+            gone.push(c.summary());
+        }
+        if let Some(c) = self.active.take() {
+            gone.push(c.summary());
+        }
+        if let Some(m) = self.next_message.take() {
+            gone.push(format!("the message {m:?}"));
+        }
+        if let Some(w) = self.disarm_wait(out) {
+            gone.push(w);
+        }
+        self.typing = None;
+        self.awaiting = None;
+        self.compaction = None;
+        self.notices.clear();
+        self.context_step = None;
+        if gone.is_empty() {
+            "nothing pending to drop".into()
+        } else {
+            format!("dropped {}", gone.join(", "))
+        }
+    }
+
+    /// Logs a failure and queues its notice.
+    fn fail(&mut self, what: &str, out: &mut Vec<Action>) {
+        out.push(Action::Log(format!("failure: {what}")));
+        self.notices.push(notices::Notice::new(
+            notices::Kind::Failure,
+            format!("Autopilot: {what}; the wrapper has stopped acting on it."),
+        ));
     }
 
     fn on_snapshot(&mut self, s: Snapshot, now: Duration, out: &mut Vec<Action>) {
@@ -282,10 +567,11 @@ impl Planner {
         if let Field::Known(p) = &s.prompt_id {
             let new_prompt = self.last_prompt_id.as_ref().is_some_and(|last| last != p);
             self.last_prompt_id = Some(p.clone());
-            if new_prompt && self.state != TurnState::Starting {
+            if new_prompt && !matches!(self.state, TurnState::Starting | TurnState::Compacting) {
                 self.busy(now, "new prompt_id", out);
             }
         }
+        self.check_context(&s, out);
         self.snapshot = Some(s);
     }
 
