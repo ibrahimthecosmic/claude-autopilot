@@ -334,8 +334,8 @@ Durations (`--timeout`, and the configuration's) are a number with `s`,
 - `request cancel`: drop the pending request, any wait and any poweroff; with nothing to drop it is still accepted and says so.
 - `status [--json]`: the planner's state, the session id, the last
   snapshot's figures (context tokens and window, each window's percentage
-  and reset, the Claude Code version), the pending request, waits, and the
-  log path (for people and Claude). It reads, never changes anything.
+  and reset, the Claude Code version), the current account, the pending
+  request, waits (a limit wait with its end), and the log path (for people and Claude). It reads, never changes anything.
   Under a session (`CLAUDE_AUTOPILOT_SOCK` set) it asks that wrapper;
   unreachable → exit 3. Elsewhere it asks every socket in the runtime
   directory and prints one block per wrapper (pid, cwd, then the above),
@@ -361,10 +361,14 @@ on compaction.
   tokens (<P>% of the window), past the handoff threshold (<T>k). Stop
   starting new work; finish or park the current step, write the handoff,
   then run claude-autopilot request compact --file <instructions>.`
-- **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` on the current
-  account. Text names the window, the percentage and the reset time (UTC),
-  then the same handoff-and-compact instruction. Keyed by (account,
-  window, `resets_at` rounded to the minute).
+- **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` in a counted
+  snapshot. Keyed by (account, window, `resets_at` rounded to the minute):
+  a new key raises it again. Text: `Autopilot: this account's <5-hour |
+  7-day> usage is at <P>% (resets <YYYY-MM-DD HH:MM> UTC), past the
+  warning threshold (<W>%). Stop starting new work; finish or park the
+  current step, write the handoff, then run claude-autopilot request
+  compact --file <instructions>; the wrapper switches accounts after the
+  compaction.` (an unknown reset: `resets at an unknown time`).
 - **Failure**: a typed command that got no reaction, a failed compaction,
   a cswap failure. Text: `Autopilot: <what happened>; the wrapper has
   stopped acting on it.` Asks for nothing, so it is delivered once.
@@ -404,54 +408,88 @@ on compaction.
 
 ### Limits
 
-**Current account**: read once at start (`cswap status --json`, offline)
-and after each switch. A manual switch outside the wrapper is noticed when
-a snapshot's figures stop matching (logged); snapshots then count only
-after the next new `prompt_id`.
+**cswap commands** run as child processes of the wrapper, never blocking
+its loop (I6): `cswap status --json --offline` (10 s), `cswap list --json`
+(60 s: it fetches each account's usage), `cswap switch <n>` (60 s). Each
+is logged before it runs (I3). Over its time it is killed; a non-zero
+exit, a kill, more than 1 MiB of output or output that does not read
+(not JSON, `schemaVersion` not 1, a field missing or ill-typed) is a
+**cswap failure**: logged, a failure notice, and the step that needed it
+is not taken (I5). `CSWAP` names the binary.
 
-**Snapshots after a switch** count for the new account only once their
-`prompt_id` is new and their figures changed from the last snapshot of the
-old account.
+**Current account**: read at start with `cswap status` (a failure there
+is logged only: Claude asked for nothing yet) and again at every account
+check, inside the lock. An account other than the one the wrapper last
+saw means a switch the wrapper did not make (the user's, or another
+wrapper's): logged, and snapshots count again only from the next new
+`prompt_id`.
 
-**Account check** (after every compaction the wrapper typed, and on a
-limit failure):
+**Counted snapshots**: after start, every snapshot counts. After a switch
+(the wrapper's or one it noticed), a snapshot counts for the new account
+once its `prompt_id` is new and either its figures differ from the old
+account's last snapshot or that turn has ended (`Stop`, `StopFailure`):
+the status line can show the new turn before its first reply carries the
+new account's figures.
+
+**Account check** (after every compaction the wrapper typed, before the
+continue message, and on a limit failure):
 
 - The current account is **exhausted** when either window is ≥
   `QUOTA_WARN_AT` in its latest counted snapshot, or a `rate_limit` failure
-  happened on it since the last reset.
+  happened on it since the last reset (cleared by the end of a limit wait
+  for it, or a counted snapshot with every window below `QUOTA_WARN_AT`).
+- While an account check runs (cswap children, the lock awaited) nothing
+  is typed; requests are answered as usual and their flow waits for it.
 - Not exhausted → nothing.
-- Exhausted → `cswap list --json` (`schemaVersion` must be 1; else a
-  failure). **Available** accounts: not the current one, `usageStatus` ok,
-  every window < `QUOTA_WARN_AT`. Pick the lowest maximum window
-  percentage (ties: lowest slot); `cswap switch N`; continue.
+- Exhausted → take the lock, read the current account, `cswap list`.
+  **Available** accounts: not the current one, `usageStatus` `ok`, every
+  window < `QUOTA_WARN_AT`. Pick the lowest maximum window percentage
+  (ties: lowest slot); `cswap switch N`; release the lock; continue.
 - None available → the account with the earliest **available-at** (the
   latest `resetsAt` among its windows ≥ `QUOTA_WARN_AT`; the current
-  account counts, with its snapshot's figures) is switched to if it is not
-  current; wait until available-at + `RESET_MARGIN`; then continue. No
-  computable available-at (all resets null, cswap failing and no snapshot)
-  → failure notice, no action (I5).
+  account counts, with its snapshot's figures, and when only a
+  `rate_limit` failure made it exhausted, its earliest reset: the cycle
+  bound stops a wrong guess) is switched to if it is not
+  current; a **limit wait** until available-at + `RESET_MARGIN` (state
+  Waiting, the wall clock compared as for a wait timeout); then continue.
+  No computable available-at (all resets null, cswap failing and no
+  snapshot) → failure notice, no action (I5).
+- **Continue** after an account check means what the compaction asked
+  for: the continue message for `--then continue`, arming the wait for
+  `--then wait` (its wake message is typed only once the limit wait has
+  ended too), and for a limit failure the steps below. The texts do not
+  change: Claude reads the account in `status` if it needs it.
 - Bounds: at most 6 switches per hour, and at most 3 consecutive limit
-  cycles that end in the same limit again without a completed turn in
-  between; beyond either, log, failure notice, stop acting on limits until
-  a turn completes.
+  cycles (account checks that found the account exhausted) without a
+  completed turn (`Stop`) in between; beyond either, log, failure notice,
+  stop acting on limits until a turn completes.
 - One wrapper switches at a time: a per-user lock (`<runtime dir>/switch.lock`,
-  `flock`) is held around list-and-switch. Another wrapper's sessions move
-  to the new account too (cswap is per user); each wrapper logs switches
-  it sees but did not make.
+  `flock`, non-blocking) is held from reading the current account to the
+  end of the switch. Held by another wrapper → try again every 1 s; after
+  2 min, a failure notice. cswap is per user, so another wrapper's
+  sessions move too; each notices it at its next account check.
+- `request cancel` also ends a limit wait (the continue is not typed).
 
 **Limit hit without a handoff** (`StopFailure` with `error: rate_limit`):
 compaction itself needs quota, so the order is: account check (switch, or
 wait for the reset), then type `/compact` (the pending request's
-instructions, or the fallback instructions), then the continue message.
-Claude Code's own wait-and-continue at the limit is off in the wrapper's
-settings so the two cannot both act.
+instructions, or the fallback instructions), then the continue message
+(with the pending request's handoff and `--then`; for the fallback,
+`--then continue` and no handoff). A `rate_limit` failure while
+Compacting fails that compaction (no failure notice) and starts this
+flow with the same request. Claude Code's own wait-and-continue at the
+limit is off in the wrapper's settings so the two cannot both act.
 
-**Other failures**: `server_error` and other transient errors → type
+**Other failures** (`error` values as Claude Code documents them):
+`server_error` and `unknown` are transient → type
 `Autopilot: the last turn failed (<error>); continue the task.` after 1,
-then 5, then 15 min; after the third, a failure notice and stop.
-`authentication_failed` right after a switch → switch back, log, failure
-notice; otherwise log only. `billing_error`, `max_output_tokens`, unknown
-→ log only.
+then 5, then 15 min; after the third, a failure notice and stop. A
+completed turn (`Stop`) resets the count. `authentication_failed` before
+the first completed turn after a switch the wrapper made → switch back,
+log, failure notice; otherwise log only. Every other value
+(`oauth_org_not_allowed`, `account_on_hold`, `billing_error`,
+`invalid_request`, `model_not_found`, `max_output_tokens`,
+`cloud_credential_error`, and any value not listed here) → log only.
 
 ### Poweroff
 
@@ -493,8 +531,8 @@ the form `KEY=value`, `KEY="value"` or `KEY='value'` for those two keys
 and ignores the rest. Values are read once at start and logged with their
 source; a value that does not parse is logged and the next source is used.
 `HANDOFF_AT` is tokens (`350000`, `350k`, `1m`) or a percent (`35%`).
-M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; the others
-arrive with the milestone that uses them.
+M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
+`QUOTA_WARN_AT`, `RESET_MARGIN` and `CSWAP`; the rest arrive with M5.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -649,9 +687,29 @@ Tests are named when the milestone that builds them opens.
 - End to end with a fake claude (M3): `crates/claude-autopilot/tests/it/compaction.rs`:
   `requested_compaction_end_to_end`, `then_wait_woken_by_a_pid_exit`,
   `context_notice_reaches_the_session`.
-- Limits: notices per key and cap; account choice; no-account wait until
-  available-at + margin; switch caps and cycle cap; `rate_limit` failure →
-  switch, compact, continue; transient failure backoff.
+- Limits (M4): `crates/claude-autopilot-core/tests/it/limits.rs`:
+  `cswap_output_is_read_and_bad_output_is_a_failure`,
+  `the_available_account_with_the_lowest_window_is_chosen`,
+  `no_account_available_waits_for_the_earliest_reset_plus_margin`,
+  `no_computable_reset_is_a_failure_and_no_action`,
+  `quota_notice_per_key_held_and_cleared_on_compaction`,
+  `snapshots_after_a_switch_count_once_the_new_account_shows`,
+  `a_switch_by_someone_else_is_noticed_at_the_account_check`,
+  `account_check_after_a_typed_compaction_before_the_continue`,
+  `a_limit_wait_holds_the_wake_of_a_then_wait`,
+  `at_most_6_switches_an_hour_and_3_cycles`,
+  `rate_limit_failure_switches_then_compacts_then_continues`,
+  `rate_limit_while_compacting_restarts_the_flow_with_the_request`,
+  `authentication_failure_after_a_switch_switches_back`,
+  `transient_failure_retries_after_1_5_15_min_then_stops`,
+  `cancel_ends_a_limit_wait`; children and the lock:
+  `crates/claude-autopilot/src/cswap.rs` `a_child_over_its_time_is_killed`,
+  `a_held_switch_lock_is_not_taken`; end to end with a fake claude and a
+  fake cswap: `crates/claude-autopilot/tests/it/limits.rs`
+  `quota_notice_then_compact_switch_continue`,
+  `no_account_left_waits_for_the_reset_then_continues`,
+  `rate_limit_then_switch_compact_continue`,
+  `cswap_failing_gives_a_failure_notice`.
 - Poweroff: refused without the opt-in; only after Idle + delay with all
   conditions; postponed by activity; dropped on exit.
 - Idle wrapper: 0% CPU over 60 s, RSS < 5 MB.

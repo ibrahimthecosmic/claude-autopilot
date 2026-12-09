@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D17**. Newest first. Grep, never read whole:
+**Max: D18**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,29 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D18 · 2026-12-09 · Limits settled at M4's opening
+
+**Decision.** The current account is read with `cswap status --json
+--offline` at start and again at each account check, inside the switch
+lock; a different account there is a switch the wrapper did not make.
+cswap runs as child processes with time limits (status 10 s, list and
+switch 60 s) and a 1 MiB output cap; any failure is a failure notice and
+no action. The switch lock is a non-blocking `flock` retried every 1 s
+for 2 min. The continue and wake texts do not change after a switch or a
+limit wait; a `--then wait` wake waits for a limit wait to end. Only
+`server_error` and `unknown` are retried as transient; every other
+`StopFailure` value, documented or new, is logged only. A `rate_limit`
+failure while Compacting restarts the limit flow with the same request.
+**Why.** Snapshots carry no account identity, so "figures stop matching"
+cannot be decided; the offline status read is local (no quota polling,
+I4) and exact. A blocking cswap or lock would stall the relay (I6).
+Retrying an error the wrapper does not know could loop on a hard failure
+(I5). **Rejected.** Detecting switches from snapshot figures; an extra
+sentence in the continue message naming the account (Claude can ask
+`status`); treating unknown error values as transient. **Source.** M4
+opening, cswap 0.3.2 probed (task file notes); Claude Code's hooks
+reference for the `StopFailure` values.
 
 ## D17 · 2026-12-09 · Live checks run from a script
 

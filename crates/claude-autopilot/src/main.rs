@@ -4,6 +4,7 @@
 
 mod client;
 mod control;
+mod cswap;
 mod locate;
 mod log;
 mod pty;

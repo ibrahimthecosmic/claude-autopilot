@@ -7,7 +7,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 ## Now
 
 - M3 done 2026-12-09 (requests, typing, compaction, notices, waits, agentic-workflow integration; live-checked). M2, M1 done; v0.1.0 released (M1 only).
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D17. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4), B3 (transcript check before a retype).
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D18. Backlog: B1 (Ctrl-Z), B2 (auto-continue from `--settings`, M4), B3 (transcript check before a retype).
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight
@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T1: spec gaps (`spec` skill).
+1. M4 T2: cswap output and the account choice (core).
 
 ## Waiting on the user
 
