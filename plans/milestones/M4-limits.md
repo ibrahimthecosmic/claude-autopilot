@@ -1,6 +1,6 @@
 # M4 — Usage limits: quota notices, account check, switch, reset waits
 
-Status: In progress · Branch: `m4-limits` · Opened 2026-12-09
+Status: Done 2026-12-09 · Branch: `m4-limits` · Opened 2026-12-09
 
 ## Goal
 Usage limits: quota notices, account check, cswap switch, reset waits,
@@ -49,3 +49,21 @@ fires with `autoContinueAtUsageLimit: false` (D11).
   figures, switched back. Pair 4 → 1 was approved by then, so no dialog;
   the dialog answer is live-proven only by the T7a probe's keys. The
   `StopFailure(rate_limit)` probe waits for a real limit (D19, B2).
+
+## Outcome
+
+Landed: quota notices from the status line; the account check after a
+typed compaction and on a limit failure (cswap children with time limits,
+the per-user switch lock, bounds of 6 switches an hour and 3 cycles);
+limit waits to the earliest reset; the limit-hit flow (switch or wait,
+then `/compact`, then continue); transient-failure retries; switching
+back after an authentication failure; and the answer to Claude Code's
+account-move dialog (D20) over a screen grid of the session's output.
+
+Exit gate: e2e with a fake cswap for every branch, `scripts/check --all`
+(`.tmp/logs/check-all-20261209T173326Z.log`, 169 tests); live switch, `scripts/live-check
+--warn-at 25 switch` PASSED (`.tmp/logs/live-switch-20261209T173159Z.log`).
+The `StopFailure(rate_limit)` probe is deferred to the first real limit
+(user, D19); B2 stays open for it. The wrapper's own answer to the
+dialog is proven end to end with the fake claude and live only by the
+T7a probe's keys: pair 4 → 1 was approved by the time of the live run.
