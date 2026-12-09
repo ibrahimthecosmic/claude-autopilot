@@ -1,0 +1,87 @@
+# Decisions
+
+**Max: D6**. Newest first. Grep, never read whole:
+`grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
+shows one. Entry format (`backlog` skill "Decisions"):
+
+```markdown
+## D<n> · YYYY-MM-DD · <title>
+
+**Decision.** <what was chosen>. **Why.** <the reason that would still
+convince someone in a year>. **Rejected.** <alternatives and why not>.
+**Source.** <user's words with the date, a backlog item, a spec section>.
+```
+
+## D6 · 2026-12-09 · Own repository, scaffolded with agentic-workflow
+
+**Decision.** `~/Projects/claude-autopilot`, created with `aw new`, on GitHub
+as `ibrahimthecosmic/claude-autopilot` (private), CI building and testing on
+every push. **Why.** It is a tool of its own with its own release cycle; it
+is also the first real use of `aw new`. **Rejected.** A folder inside
+agentic-workflow (that repo is shell and templates; a Rust crate with CI does
+not belong there). **Source.** User, 2026-12-09: "initialize a repository,
+with github CI to build the project, and docs on how to use it. You can use
+my ibrahimthecosmic gh login."
+
+## D5 · 2026-12-09 · Rust, one binary, event loop on poll
+
+**Decision.** Rust; one binary serves as wrapper, hook commands and status
+line; the wrapper blocks in `poll` on the terminal, the pty, a signal pipe,
+the control socket, pidfds and inotify, with a timeout only for the nearest
+deadline. **Why.** The user wants it light: no idle CPU, a few MB of RSS,
+hooks that start in about a millisecond instead of bash plus jq; Rust
+matches cswap and pglive. **Rejected.** Go (GC and a larger runtime for no
+gain), Python (interpreter start on every hook and status line run).
+**Source.** User, 2026-12-09: "I would like the wrapper to be light … can/should
+we do it using Rust or Golang?" then "go ahead with Rust".
+
+## D4 · 2026-12-09 · Compact on the old account, then switch
+
+**Decision.** At a usage notice: handoff, compaction, then `cswap switch`,
+then continue. With no account available: compact, switch to the account
+that becomes available first, wait for its reset, continue. Only when the
+limit was already hit (`StopFailure` rate_limit) is the order switch then
+compact, because compaction itself needs quota. **Why.** The prompt cache
+belongs to the account: compacting after the switch would read the whole
+context uncached on the new account. **Rejected.** Switch first always.
+**Source.** User, 2026-12-09: "before hitting session limit the wrapper should
+let you know, then compaction happens, then switch to an account that didn't
+hit the session limit and continue … switch to the account that'll reset
+sooner then just wait till the limit reset". Applies to the 5-hour and the
+weekly all-models limit alike.
+
+## D3 · 2026-12-09 · Quota from the status line, not the usage API
+
+**Decision.** The wrapper's status line command forwards Claude Code's
+status line JSON (`rate_limits.five_hour|seven_day.used_percentage`,
+`resets_at`, `context_window`) to the wrapper and then runs the user's own
+status line unchanged. `cswap list --json` runs only when choosing an
+account. **Why.** The figures come with every response at no cost; polling
+`/api/oauth/usage` risks 429 Too Many Requests. **Rejected.** Polling
+`cswap list` every few minutes. **Source.** User, 2026-12-09: "Can the wrapper
+extract the info out of the statusline, because if we call the API too many
+times, we can hit 'Too Many Requests' error?"
+
+## D2 · 2026-12-09 · Instructions through PreCompact, bare /compact typed
+
+**Decision.** Claude hands its compaction instructions to the wrapper
+(`claude-autopilot request compact`); the wrapper types `/compact` alone;
+the `PreCompact` hook prints the instructions, which Claude Code uses as
+the compaction instructions (stdout, ≤ 10,000 characters). **Why.** Typing
+multi-line text into the TUI would submit at the first newline; the hook
+route also covers automatic compaction. **Rejected.** Typing
+`/compact <instructions>`. **Source.** Claude Code hooks reference
+"PreCompact", checked 2026-12-09.
+
+## D1 · 2026-12-09 · A pty wrapper aliased as claude
+
+**Decision.** `claude-autopilot` runs the real `claude` under a pty and types
+`/compact`, continue messages and nothing else. **Why.** Claude cannot run
+`/compact` (built-in commands are not reachable through the Skill tool), and
+nothing else can send a command into a running session: cross-session
+messages arrive as plain text, Remote Control needs a person on the phone or
+web, `claude -p --resume` does not attach to a running session. **Rejected.**
+Those three. **Source.** User, 2026-12-09: "we alias claude with a wrapper
+binary that delegates everything to the actual claude binary so it supports
+everything of claude CLI … the custom binary runs /compact with the
+instruction, after compaction it tells you to continue."

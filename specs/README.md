@@ -1,0 +1,76 @@
+# claude-autopilot specs
+
+`claude-autopilot` runs an interactive Claude Code session unattended: compaction
+with instructions, account switching at usage limits, waits on long processes,
+and poweroff. Overview: `specs/autopilot.md` "Overview".
+
+The contract: every area is specified here before it is built, and a spec
+changes in the same commit as the behaviour it describes. Procedure: `spec`
+skill. Template: `specs/TEMPLATE.md`.
+
+## Index
+
+| Spec | Covers | Milestone | Status |
+| ---- | ------ | --------- | ------ |
+| [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Draft |
+
+Statuses: Draft → Accepted (reviewed, questions resolved; code may start) →
+Implemented (shipped; *Built:* notes record deviations) → Superseded (names
+its successor).
+
+## Invariants
+
+Every spec is written against these; specs and commits cite them by number.
+
+- **I1 — Transparent.** When no autopilot action is due, the wrapped
+  session behaves as plain `claude`: every argument, byte, key, resize,
+  signal and the exit status pass through; non-interactive invocations
+  exec the real binary directly.
+- **I2 — Never types over a person.** Nothing is typed into the session
+  while Claude's turn runs, or within `IDLE_GUARD` of a user keystroke.
+- **I3 — Once, and logged first.** Each request and notice acts at most
+  once; every typed input and external action (account switch, poweroff)
+  is written to the log before it happens.
+- **I4 — No quota polling.** Usage figures come from the status line;
+  `cswap list` runs only to choose an account (at most once per account
+  decision).
+- **I5 — Fail safe.** Unknown state, missing data, a timeout or a failed
+  command leads to doing nothing and logging it, never to a guess that
+  types. Poweroff happens only on an explicit request, after the turn
+  ended and `POWEROFF_DELAY` passed with no activity.
+- **I6 — Light.** An idle wrapper blocks on events: no periodic wake-ups
+  except pending deadlines, no CPU, RSS under 5 MB.
+
+## Glossary
+
+The names the code uses. Use them in specs, module headers and identifiers
+alike: one term, one meaning.
+
+| Term | Meaning |
+| ---- | ------- |
+| wrapper | the `claude-autopilot` process that owns the terminal and the pty |
+| session | the real `claude` process the wrapper runs |
+| turn | Claude working on one prompt: `UserPromptSubmit` to `Stop` |
+| Busy / Idle / Compacting / Waiting | the planner's turn state |
+| control socket | the wrapper's Unix socket; `CLAUDE_AUTOPILOT_SOCK` |
+| snapshot | the latest status line JSON (rate limits, context) |
+| request | Claude asking the wrapper for an action (`claude-autopilot request …`) |
+| notice | text the wrapper delivers to Claude through a hook, once |
+| planner | the pure state machine in the core crate: events in, actions out |
+| account | a cswap slot (one Claude login) |
+| window | a usage limit period: `five_hour` or `seven_day` |
+| exhausted / available | an account with a window at or above / all windows below `QUOTA_WARN_AT` |
+| available-at | when an exhausted account's limiting windows all reset |
+| continue message | the text typed after compaction so Claude resumes |
+| wait condition | a pid exit, a file appearing or a timeout that wakes a waiting session |
+| guard | the `IDLE_GUARD` rule (I2) |
+
+## Single sources of truth
+
+Each fact below is written in one spec only; others point to it.
+
+| Fact | Home |
+| ---- | ---- |
+| Hook events, control protocol, requests, notices | `specs/autopilot.md` "Design" |
+| Configuration keys and defaults | `specs/autopilot.md` "Configuration" |
+| User-facing usage | `README.md` (points to the spec for details) |

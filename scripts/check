@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# The project's checks, in two lanes (AGENTS.md "How work lands").
+#
+#   scripts/check                 task lane: docs, fmt, then clippy and tests of
+#                                 the crates changed since the merge base with
+#                                 main (committed, staged, unstaged, untracked)
+#   scripts/check -p a -p b       task lane for the named crates
+#   scripts/check --all           release lane: docs, fmt, clippy, tests and
+#                                 rustdoc of the whole workspace, cargo deny; or,
+#                                 when RELEASE_CMD is set (.claude/aw/config),
+#                                 docs and then that command
+#   scripts/check --list          print the crates the task lane would check
+#
+# Each step runs through scripts/logged (one log per step under .tmp/logs/,
+# named check-<step>) and the run stops at the first failing step. The last
+# line is the verdict: CHECK PASSED or CHECK FAILED at <step>.
+#
+# Project-specific steps (a database, a client package, e2e) go in an
+# executable scripts/check.local, run last with the same arguments and
+# AW_CHECK_CRATES set to the crates checked ("" means the workspace).
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root" || exit 1
+# shellcheck source=/dev/null
+[ -f .claude/aw/config ] && . .claude/aw/config
+main="${MAIN_BRANCH:-main}"
+
+all=0; list=0; crates=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --all) all=1 ;;
+    --list) list=1 ;;
+    -p) shift; crates+=("${1:?-p needs a crate}") ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "scripts/check: unknown argument $1" >&2; exit 64 ;;
+  esac
+  shift
+done
+
+rust=0; [ -f Cargo.toml ] && command -v cargo >/dev/null && rust=1
+
+# Files changed relative to the merge base with main, plus the working tree.
+changed_files() {
+  local base
+  base=$(git merge-base HEAD "$main" 2>/dev/null || git rev-parse HEAD 2>/dev/null)
+  {
+    [ -n "$base" ] && git diff --name-only "$base" 2>/dev/null
+    git diff --name-only HEAD 2>/dev/null
+    git ls-files --others --exclude-standard 2>/dev/null
+  } | sort -u
+}
+
+# Crates owning the changed files. A change to a workspace-wide input
+# (Cargo.toml, Cargo.lock, toolchain, lint config) means every crate.
+changed_crates() {
+  local files meta
+  files=$(changed_files)
+  if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|clippy\.toml|rustfmt\.toml|\.cargo/)' <<<"$files"; then
+    echo "*"; return
+  fi
+  meta=$(cargo metadata --no-deps --format-version 1 --offline 2>/dev/null) || { echo "*"; return; }
+  local direct
+  direct=$(jq -r --arg root "$root/" '.packages[] | "\(.name) \(.manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml"))"' <<<"$meta" |
+    while read -r pkg dir; do
+      [ -n "$dir" ] && grep -q "^$dir" <<<"$files" && echo "$pkg"
+    done)
+  [ -n "$direct" ] || return 0
+  # Plus every workspace crate that depends on a changed one, transitively:
+  # a change to a core crate can break the crates built on it.
+  jq -r --argjson seed "$(jq -R . <<<"$direct" | jq -s .)" '
+    [.packages[] | {name, deps: [.dependencies[] | select(.path != null) | .name]}] as $ps
+    | def grow($set): ([$ps[] | select(any(.deps[]; . as $d | $set | index($d))) | .name] + $set | unique) as $n
+        | if ($n | length) == ($set | length) then $set else grow($n) end;
+    grow($seed)[]' <<<"$meta"
+}
+
+if [ "$rust" = 1 ] && [ "$all" = 0 ] && [ "${#crates[@]}" = 0 ]; then
+  mapfile -t crates < <(changed_crates)
+  if [ "${crates[*]:-}" = "*" ]; then all=1; crates=(); fi
+fi
+if [ "$list" = 1 ]; then
+  if [ "$all" = 1 ]; then echo "(workspace)"; else printf '%s\n' "${crates[@]}"; fi
+  exit 0
+fi
+
+step() {
+  local name="$1"; shift
+  if ! scripts/logged "check-$name" "$@"; then
+    echo "CHECK FAILED at $name (.tmp/logs/check-$name-latest.log)"
+    exit 1
+  fi
+}
+
+step docs scripts/check-agent-docs
+
+if [ "$all" = 1 ] && [ -n "${RELEASE_CMD:-}" ]; then
+  echo "release lane: $RELEASE_CMD"
+  if eval "$RELEASE_CMD"; then echo "CHECK PASSED (release lane)"; exit 0; fi
+  echo "CHECK FAILED at release ($RELEASE_CMD)"; exit 1
+fi
+
+if [ "$rust" = 1 ]; then
+  nextest=(cargo nextest run --locked --no-tests=pass)
+  cargo nextest --version >/dev/null 2>&1 || nextest=(cargo test --locked)
+  step fmt cargo fmt --all --check
+  if [ "$all" = 1 ]; then
+    step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+    step test "${nextest[@]}" --workspace
+    step doc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+    if command -v cargo-deny >/dev/null; then
+      step deny cargo deny check
+    else
+      echo "SKIPPED deny: cargo-deny is not installed (cargo install --locked cargo-deny)"
+    fi
+  elif [ "${#crates[@]}" -gt 0 ]; then
+    pflags=(); for c in "${crates[@]}"; do pflags+=(-p "$c"); done
+    echo "crates: ${crates[*]}"
+    step clippy cargo clippy "${pflags[@]}" --all-targets --locked -- -D warnings
+    step test "${nextest[@]}" "${pflags[@]}"
+  else
+    echo "no crate changed since $main: clippy and tests skipped"
+  fi
+fi
+
+if [ -x scripts/check.local ]; then
+  if [ "$all" = 1 ]; then export AW_CHECK_CRATES=""; else export AW_CHECK_CRATES="${crates[*]:-}"; fi
+  step local scripts/check.local "$( [ "$all" = 1 ] && echo --all )"
+fi
+
+echo "CHECK PASSED ($( [ "$all" = 1 ] && echo release lane || echo task lane ))"

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Run a delegated Codex task headless (Claude Code orchestrator only).
+#
+#   .claude/skills/codex/run <slug> [new|resume]
+#
+# new (default): reads .tmp/codex/<slug>.prompt.md, starts a fresh Codex
+#   session in the worktree (AW_CODEX_WORKTREE, default ../<repo>-codex).
+# resume: reads .tmp/codex/<slug>.followup.md and continues the session the
+#   last run of <slug> recorded, keeping its context (cheaper than a new one).
+#
+# AW_CODEX_MODEL / AW_CODEX_EFFORT override Codex's own defaults.
+# AW_CODEX_RUN=1 lets Codex build and test; by default stubs refuse cargo,
+# rustc, node and the rest, and scripts/logged refuses (AW_DELEGATED=1): a
+# guard against habit, not a sandbox.
+#
+# Output: the transcript in .tmp/logs/codex-<slug>-<ts>.log (do not read it
+# unless the report is wrong or missing), the final report in
+# .tmp/codex/<slug>.out.md, and one summary line.
+set -uo pipefail
+
+slug="${1:?usage: run <slug> [new|resume]}"; mode="${2:-new}"
+root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+wt="${AW_CODEX_WORKTREE:-$(dirname "$root")/$(basename "$root")-codex}"
+dir="$root/.tmp/codex"; mkdir -p "$dir"
+common=(--ignore-user-config --dangerously-bypass-approvals-and-sandbox -o "$dir/$slug.out.md")
+[ -n "${AW_CODEX_MODEL:-}" ] && common+=(-m "$AW_CODEX_MODEL")
+[ -n "${AW_CODEX_EFFORT:-}" ] && common+=(-c "model_reasoning_effort=\"$AW_CODEX_EFFORT\"")
+
+codex_bin="$(command -v codex)" || { echo "codex not found" >&2; exit 69; }
+guard=("$codex_bin")
+if [ "${AW_CODEX_RUN:-0}" != 1 ]; then
+  bin="$dir/bin"; mkdir -p "$bin"
+  for tool in cargo cargo-nextest rustc rustup rustfmt pnpm npm npx node deno docker psql python3 make; do
+    printf '#!/bin/sh\necho "%s: refused. Delegated Codex runs no builds, checks, tests or services; list what to run in your report." >&2\nexit 126\n' "$tool" > "$bin/$tool"
+    chmod +x "$bin/$tool"
+  done
+  guard=(env "PATH=$bin:$PATH" AW_DELEGATED=1 "$codex_bin")
+fi
+
+[ -d "$wt" ] || { echo "no Codex worktree at $wt (git worktree add $wt --detach main)" >&2; exit 66; }
+rm -f "$dir/$slug.out.md"
+
+case "$mode" in
+  new)
+    prompt="$dir/$slug.prompt.md"
+    [ -f "$prompt" ] || { echo "missing $prompt" >&2; exit 66; }
+    (cd "$wt" && AW_DELEGATED= "$root/scripts/logged" "codex-$slug" "${guard[@]}" exec "${common[@]}" -C "$wt" - < "$prompt")
+    ;;
+  resume)
+    prompt="$dir/$slug.followup.md"; sid="$(cat "$dir/$slug.session" 2>/dev/null)"
+    [ -f "$prompt" ] && [ -n "$sid" ] || { echo "missing $prompt or $dir/$slug.session" >&2; exit 66; }
+    (cd "$wt" && AW_DELEGATED= "$root/scripts/logged" "codex-$slug" "${guard[@]}" exec resume "${common[@]}" "$sid" - < "$prompt")
+    ;;
+  *) echo "mode: new|resume" >&2; exit 64 ;;
+esac
+status=$?
+
+log="$(ls -t "$root"/.tmp/logs/codex-"$slug"-2*.log 2>/dev/null | head -1)"
+sid="$(sed -n 's/^session id: //p' "$log" 2>/dev/null | head -1)"
+[ -n "$sid" ] && echo "$sid" > "$dir/$slug.session"
+tokens="$(grep -A1 '^tokens used' "$log" 2>/dev/null | tail -1)"
+echo "codex $slug: exit $status, tokens ${tokens:-?}, report $dir/$slug.out.md, log $log"
+exit "$status"

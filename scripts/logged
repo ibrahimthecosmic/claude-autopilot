@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run a command with its full output captured under .tmp/logs/, never truncated.
+#
+#   scripts/logged [--heavy] <name> <command> [args...]
+#
+# Writes .tmp/logs/<name>-<UTC timestamp>.log (stdout and stderr, with the
+# command line and exit status) and points .tmp/logs/<name>-latest.log at it
+# when the run starts, so "latest" is never a previous run. Prints one summary
+# line plus the log's verdict lines (test summaries, failures, panics, compiler
+# errors; at most 25), so the caller sees the outcome without opening the log.
+# Read the rest with grep or a ranged read; never pipe through tail.
+#
+# Runs are niced, with cargo jobs and nextest threads capped (AW_JOBS, default
+# half the cores, at least 2). When `systemd-run --user` works the run also
+# gets a hard memory cap (AW_MEM_MAX, default 8G): a runaway build is killed
+# (exit 137) instead of freezing the desktop.
+#
+# --heavy takes .tmp/heavy.lock: one heavy run (full test suites, coverage,
+# mutants, fuzz, benches) at a time per checkout; a second fails at once with
+# exit 75 and names the holder. It also needs AW_MIN_FREE_GB (default 10) free
+# on the repository's filesystem, else exit 28. While the lock is held the
+# Claude Code hook refuses edits to source files ("freeze, then measure").
+set -uo pipefail
+
+heavy=0
+if [ "${1:-}" = "--heavy" ]; then heavy=1; shift; fi
+if [ "$#" -lt 2 ]; then
+  echo "usage: scripts/logged [--heavy] <name> <command> [args...]" >&2
+  exit 64
+fi
+if [ "${AW_DELEGATED:-}" = 1 ]; then
+  echo "scripts/logged: refused. A delegated agent runs no builds or tests; list what to run in your report." >&2
+  exit 126
+fi
+
+name="$1"; shift
+root="$(cd "$(dirname "$0")/.." && pwd)"
+dir="$root/.tmp/logs"
+mkdir -p "$dir"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+log="$dir/$name-$stamp.log"
+
+if [ "$heavy" = 1 ] && [ -z "${AW_HEAVY_HELD:-}" ]; then
+  lock="$root/.tmp/heavy.lock"
+  exec 9>>"$lock"
+  if ! flock -n 9; then
+    echo "exit=75 heavy run refused: another holds .tmp/heavy.lock ($(cat "$lock.owner" 2>/dev/null || echo unknown))"
+    exit 75
+  fi
+  free=$(( $(df --output=avail -B1M "$root" | tail -1 | tr -d ' ') / 1024 ))
+  if [ "$free" -lt "${AW_MIN_FREE_GB:-10}" ]; then
+    echo "exit=28 heavy run refused: ${free} GiB free, ${AW_MIN_FREE_GB:-10} needed (AW_MIN_FREE_GB); run scripts/clean --target"
+    exit 28
+  fi
+  echo "$name since $(date -u +%FT%TZ) pid $$" > "$lock.owner"
+  export AW_HEAVY_HELD=1
+  trap 'rm -f "$lock.owner"' EXIT
+fi
+
+cores=$(nproc 2>/dev/null || echo 4)
+jobs="${AW_JOBS:-$(( cores / 2 > 2 ? cores / 2 : 2 ))}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$jobs}"
+export CARGO_TERM_COLOR=never NO_COLOR=1 TERM=dumb
+
+wrap=(nice -n 10)
+if [ -z "${AW_SCOPED:-}" ] && [ "${AW_MEM_MAX:-8G}" != off ] &&
+  systemd-run --user --scope --quiet true 2>/dev/null; then
+  export AW_SCOPED=1
+  wrap=(systemd-run --user --scope --quiet --collect
+    -p "MemoryMax=${AW_MEM_MAX:-8G}" -p "MemorySwapMax=${AW_SWAP_MAX:-2G}" nice -n 10)
+fi
+
+ln -sfn "$(basename "$log")" "$dir/$name-latest.log"
+{
+  echo "\$ $*"
+  echo "# cwd: $(pwd)  started: $(date -u +%FT%TZ)"
+} > "$log"
+start=$(date +%s)
+"${wrap[@]}" "$@" >> "$log" 2>&1
+status=$?
+secs=$(( $(date +%s) - start ))
+echo "# exit: $status  duration: ${secs}s" >> "$log"
+
+rel="${log#"$root"/}"
+echo "exit=$status ${secs}s $name log=$rel"
+# Verdict lines: what a caller needs to decide the next step.
+grep -E -m 25 \
+  -e '^error(\[E[0-9]+\])?:' -e '^warning: unused' \
+  -e 'test result:' -e '^ +Summary ' -e '^ +(FAIL|SIGSEGV|SIGABRT|TIMEOUT) ' \
+  -e 'panicked at' -e '^failures:$' -e '^---- .* stdout ----' \
+  -e '^(PASSED|FAILED|SKIPPED) ' -e '^check-agent-docs: ' \
+  -e '^Diff in ' -e 'error: could not compile' \
+  "$log" | sed 's/^/  /'
+[ "$status" = 137 ] && echo "  exit 137: killed, probably by the memory cap (AW_MEM_MAX=${AW_MEM_MAX:-8G})"
+exit "$status"

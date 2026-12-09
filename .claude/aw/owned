@@ -1,0 +1,2 @@
+# Managed paths this project has taken over: aw upgrade never touches them,
+# not even with an .aw-new. One path per line, as in template/MANAGED.

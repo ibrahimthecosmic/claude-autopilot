@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Remove leftovers that only cost disk and search noise.
+#
+#   scripts/clean            logs older than 14 days (the -latest links and
+#                            their targets are kept), archived handoffs older
+#                            than 60 days, scratch files in .tmp/scratch
+#   scripts/clean --target   also `cargo clean` (a full rebuild follows)
+#
+# Prints the free space before and after.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root" || exit 1
+
+free() { df -h --output=avail . | tail -1 | tr -d ' '; }
+before=$(free)
+
+if [ -d .tmp/logs ]; then
+  keep=$(find .tmp/logs -name '*-latest.log' -type l -exec readlink {} \; | sort -u)
+  find .tmp/logs -type f -name '*.log' -mtime +14 | while read -r f; do
+    grep -qxF "$(basename "$f")" <<<"$keep" || rm -f "$f"
+  done
+fi
+[ -d .tmp/handoff-archive ] && find .tmp/handoff-archive -type f -mtime +60 -delete
+[ -d .tmp/scratch ] && find .tmp/scratch -mindepth 1 -delete
+
+if [ "${1:-}" = "--target" ] && [ -f Cargo.toml ]; then
+  cargo clean >/dev/null 2>&1 && echo "cargo clean: done"
+fi
+echo "clean: free space $before -> $(free)"

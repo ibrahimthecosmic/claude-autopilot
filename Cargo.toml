@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96.0"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A new dependency is a decision (AGENTS.md "Ground rules"): add it here with
+# a comment on why, then `dep.workspace = true` in the crate.
+[workspace.dependencies]
+claude-autopilot-core = { path = "crates/claude-autopilot-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+# Pedantic as a group; every allowed pedantic lint is listed with its reason.
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"                 # tests exempt (clippy.toml)
+module_name_repetitions = "allow"    # frame::FrameError reads better than frame::Error at use sites
+
+# Line tables only for our crates (panics keep file:line), none for
+# dependencies: smaller test binaries, faster links, less memory per link.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

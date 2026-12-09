@@ -1,0 +1,141 @@
+# claude-autopilot
+
+Run an interactive Claude Code session unattended — overnight, say — without
+anyone at the keyboard to run `/compact`, switch accounts or wait out a usage
+limit.
+
+> **Status: in development.** The design is in [specs/autopilot.md](specs/autopilot.md)
+> and the build order in [plans/roadmap.md](plans/roadmap.md). This README
+> describes how it will be used; each section says which milestone delivers it.
+
+## What it does
+
+`claude-autopilot` is aliased as `claude`. It starts the real `claude` with
+all your arguments under a pseudo-terminal and passes everything through:
+keys, output, window size, signals, exit code. Plain `claude` and
+`claude-autopilot` look and behave the same. On top of that it does what you
+would otherwise do by hand:
+
+| Situation | What happens |
+| --------- | ------------ |
+| The context passes the handoff threshold (default 350k tokens) | Claude is told; it writes its handoff and gives the wrapper its compaction instructions; the wrapper types `/compact`, the instructions reach the compaction through a hook, and the wrapper types "continue" afterwards. |
+| A task ended and the context is large | Claude asks for a compaction itself; same as above. |
+| The 5-hour or weekly limit is close (default 90%) | Claude is told, hands off and asks for compaction; after it the wrapper switches to an account with quota left (`cswap switch`) and continues. No account left: it switches to the one that resets first and waits for the reset. |
+| The limit is hit before Claude could hand off | The wrapper switches account (or waits), then compacts, then continues. |
+| A process will run for hours (a quality lane, a benchmark) | Claude asks for compaction *without* continue: the session waits with a small context instead of re-reading a large one whose cache expired. Claude's own watcher wakes it, or the wrapper does when the process exits. |
+| The work is done | Nothing: the session stays as it is. |
+| You asked for `poweroff` at the end | The wrapper powers the machine off a minute after Claude's last turn ends. |
+
+The wrapper never types while Claude is working or within 30 seconds of a
+key you pressed, and logs every action before taking it.
+
+## Requirements
+
+- Linux.
+- Claude Code with a Pro, Max or Ultra login (the usage figures come from
+  the status line data those plans get).
+- [cswap](https://github.com/ibrahimthecosmic/cswap) with your accounts added,
+  for account switching. Without it everything else still works, and a usage
+  limit means waiting for the reset.
+
+## Install
+
+From source (release binaries arrive with M5):
+
+```sh
+git clone https://github.com/ibrahimthecosmic/claude-autopilot
+cd claude-autopilot
+cargo install --path crates/claude-autopilot --locked
+```
+
+Then make `claude` mean the wrapper, in `~/.bashrc` or `~/.zshrc`:
+
+```sh
+alias claude=claude-autopilot
+```
+
+The wrapper finds the real `claude` on your `PATH` (skipping itself), or
+uses `CLAUDE_AUTOPILOT_CLAUDE=/path/to/claude`. `CLAUDE_AUTOPILOT=off claude`
+runs plain Claude Code for one session; `\claude` bypasses the alias.
+
+## Use
+
+Start Claude Code as usual and give it the work:
+
+```sh
+claude
+```
+
+> Finish M3 tonight. Compact when you need to; power off when done.
+
+Nothing else is needed. The session tells Claude, at start, that it runs
+under autopilot and how to ask for things. Non-interactive runs
+(`claude -p …`, `claude --version`, `claude mcp …`) go straight to the real
+binary.
+
+**What Claude runs** (you can run them too, from the session's shell):
+
+```sh
+claude-autopilot request compact --file .tmp/compact.txt            # compact, then continue
+claude-autopilot request compact --then wait --wait-pid 12345 < f   # compact, wake when 12345 exits
+claude-autopilot request poweroff                                  # power off after the last turn
+claude-autopilot request cancel                                    # drop pending requests
+claude-autopilot status                                            # state, usage figures, log path
+```
+
+**Watching it.** Each wrapper writes a log to
+`~/.local/state/claude-autopilot/`: one line per event and action, with the
+account used. `claude-autopilot status` prints its path.
+
+**Poweroff** needs logind to allow it without a password (normal for a
+local login; often not over SSH). `request poweroff` says so up front if
+it is not allowed.
+
+## Configuration
+
+Environment variables, or `KEY=value` lines in
+`~/.config/claude-autopilot/config`:
+
+| Key | Default | |
+| --- | ------- | - |
+| `HANDOFF_AT` | `350k` (or the project's `.claude/aw/config`) | context size that triggers the handoff notice; tokens or a percent of `CONTEXT_WINDOW` |
+| `CONTEXT_WINDOW` | `1000000` | |
+| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and the switch |
+| `RESET_MARGIN` | `5m` | wait this long past a reset |
+| `IDLE_GUARD` | `30s` | never type within this long after your last key |
+| `POWEROFF_DELAY` | `60s` | wait after the last turn |
+| `CSWAP` | `cswap` | the cswap binary |
+
+Full list and meaning: [specs/autopilot.md "Configuration"](specs/autopilot.md#configuration).
+
+## How it works
+
+Claude Code offers no way for Claude, or any other process, to run
+`/compact` in a running session; only typing into its terminal does. So the
+wrapper owns the terminal, and talks to the session through:
+
+- **Hooks** (added for the session with `--settings`): they tell the wrapper
+  when a turn starts and ends, when compaction starts (the hook's output
+  becomes the compaction instructions) and ends, and when a turn failed on
+  a usage limit. They also deliver the wrapper's notices to Claude.
+- **The status line**: the wrapper's status line command forwards Claude
+  Code's status data (usage percentages, reset times, context size) and then
+  runs your own status line unchanged. That is how it knows the quota
+  without calling any API.
+- **A Unix socket** that the hooks, the status line and Claude's requests
+  use.
+
+Compaction happens on the old account before a switch, because the prompt
+cache belongs to the account. Design and reasons: [specs/autopilot.md](specs/autopilot.md),
+[plans/decisions.md](plans/decisions.md).
+
+## Development
+
+This repository uses the agentic-workflow
+layout: `AGENTS.md` for agents, `specs/` for the contract, `plans/` for the
+roadmap, state and decisions.
+
+```sh
+scripts/check          # fmt, clippy, tests of changed crates
+scripts/check --all    # the whole workspace, docs, cargo deny
+```

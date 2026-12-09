@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Mechanical checks of the agent-facing files, so they cannot silently rot.
+#
+#   scripts/check-agent-docs        all checks; exit 1 on any error
+#
+# Errors:
+#   - budgets: AGENTS.md, the state file and every SKILL.md within their line
+#     budgets (.claude/aw/config); CLAUDE.md imports @AGENTS.md
+#   - stale pointers: every `path/with/a/slash` in backticks, in the files
+#     agents follow (AGENTS.md, plans/state.md, plans/roadmap.md, open
+#     milestone files, specs/, skills, hooks), exists; every `specs/x.md "Section"`
+#     (or `x.md "Section"` for a spec or a root file such as AGENTS.md), in
+#     those files and in module headers, names a heading of that file
+#   - module headers: every source file under SRC_GLOBS, except HEADER_EXEMPT
+#     (unit-test modules), starts with a header (HEADERS=required; `warn` only
+#     warns, `off` skips)
+#   - backlog and decisions: once numbered entries exist, a Max counter is at
+#     least every number used, and no number appears twice
+#   - specs: every spec file is in the specs/README.md index (the one home of
+#     its status)
+#   - Codex sees every skill but CODEX_HIDDEN: .agents/skills/<name> links to
+#     .claude/skills/<name>
+# Warnings: specs over WARN_SPEC lines, source files over WARN_SOURCE lines.
+#
+# Placeholders are skipped: anything with <…>, *, {…}, $, …, or `__`.
+set -uo pipefail
+# The repository: these scripts may live in scripts/ or deeper (AW_SCRIPTS).
+here="$(cd "$(dirname "$0")" && pwd)"
+root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || root="$(cd "$here/.." && pwd)"
+cd "$root" || exit 1
+SRC_GLOBS="crates/*/src"; SRC_EXT="rs"; HEADERS="required"; HEADER_EXEMPT='(^|/)tests(\.rs$|/)'
+STATE_FILE="plans/state.md"; CODEX_HIDDEN="codex"; PATH_IGNORE=""; CITE_SOURCES="error"
+BUDGET_AGENTS=200; BUDGET_STATE=60; BUDGET_SKILL=200; WARN_SPEC=1500; WARN_SOURCE=800
+# shellcheck source=/dev/null
+[ -f .claude/aw/config ] && . .claude/aw/config
+
+errors=0; warnings=0
+err() { echo "check-agent-docs: error: $*"; errors=$((errors + 1)); }
+warn() { echo "check-agent-docs: warning: $*"; warnings=$((warnings + 1)); }
+
+# --- budgets ---------------------------------------------------------------
+budget() { # file limit
+  [ -f "$1" ] || return 0
+  local n; n=$(wc -l < "$1")
+  [ "$n" -le "$2" ] || err "$1: $n lines, budget $2 (move detail to a skill, spec or archive; do not raise the budget)"
+}
+[ -f AGENTS.md ] || err "AGENTS.md is missing"
+budget AGENTS.md "$BUDGET_AGENTS"
+budget "$STATE_FILE" "$BUDGET_STATE"
+for f in .claude/skills/*/SKILL.md; do [ -f "$f" ] && budget "$f" "$BUDGET_SKILL"; done
+if [ -f CLAUDE.md ] && ! grep -q '^@AGENTS.md' CLAUDE.md; then
+  err "CLAUDE.md does not import @AGENTS.md"
+fi
+for d in .claude/skills/*/; do
+  [ -d "$d" ] || continue
+  name=$(basename "$d")
+  if [[ " $CODEX_HIDDEN " == *" $name "* ]]; then
+    [ -e ".agents/skills/$name" ] && err ".agents/skills/$name: Codex sees a skill listed in CODEX_HIDDEN"
+  elif [ "$(readlink -f ".agents/skills/$name" 2>/dev/null)" != "$(readlink -f "$d")" ]; then
+    err ".agents/skills/$name does not link to $d: Codex cannot see the skill (ln -sfn ../../.claude/skills/$name .agents/skills/$name)"
+  fi
+done
+
+# --- stale pointers ----------------------------------------------------------
+followed=(AGENTS.md CLAUDE.md "$STATE_FILE" plans/roadmap.md)
+for f in plans/milestones/*.md; do
+  [ -f "$f" ] && ! grep -qiE '^Status: *(Done|Closed|Abandoned)' "$f" && followed+=("$f")
+done
+for f in specs/*.md .claude/skills/*/SKILL.md .claude/skills/*/references/*.md .claude/hooks/*.sh; do
+  [ -f "$f" ] && followed+=("$f")
+done
+
+existing=(); for f in "${followed[@]}"; do [ -f "$f" ] && existing+=("$f"); done
+followed=("${existing[@]}")
+
+# Path-shaped backticked tokens as file<TAB>line<TAB>path, outside fenced
+# code blocks and HTML comments. Skipped: placeholders (<…>, *, {…}, $, …, __), URLs, absolute,
+# home, parent and ./ paths (runtime locations), flags, untracked locations
+# (.tmp/, target/) and optional *.local files. Suffixes ::symbol, #anchor and :line are dropped.
+tokens() {
+  awk '
+    FNR == 1 { fence = 0; comment = 0 }
+    /^```/ { fence = !fence; next }
+    /<!--/ { comment = 1 }
+    comment { if (/-->/) comment = 0; next }
+    !fence {
+      s = $0
+      while (match(s, /`[^`]+`/)) {
+        t = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH)
+        if (t !~ /\// || t ~ /[<*{$ @]|…|\.\.\.|__|^(https?:|~|\.\.|\.\/|-|\/|\.tmp\/|target\/)|\.local$/) continue
+        sub(/::.*$/, "", t); sub(/#.*$/, "", t); sub(/:[0-9]+.*$/, "", t); sub(/[,.]$/, "", t)
+        printf "%s\t%d\t%s\n", FILENAME, FNR, t
+      }
+    }' "$@"
+}
+
+# Section citations `x.md "Section"`: x.md is specs/x.md, a root file, or a
+# path from the root (bench/README.md). A section is a heading containing the
+# words, a bold run-in heading (**Section.** at the start of a paragraph or
+# list item) or a bold title opening a table cell (a decisions-log row).
+# Fixed-string matching, case-insensitive; backticks are ignored. Reads grep -Hno output; prints the broken ones as error lines.
+citations() {
+  awk -F'\t' '
+    function sections(f,    line, key) {
+      if (f in loaded) return
+      loaded[f] = 1
+      while ((getline line < f) > 0) {
+        gsub(/`/, "", line)
+        if (line ~ /^#+ /) { sub(/^#+ +/, "", line); heads[f] = heads[f] "\n" line }
+        else if (line ~ /^\|/) {             # a table row whose cell opens with a bold title
+          while (match(line, /\| *\*\*[^*]+\*\*/)) {
+            t = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
+            sub(/^\| *\*\*/, "", t); sub(/\*\*$/, "", t); heads[f] = heads[f] "\n" t
+          }
+        }
+        else if (line ~ /^([-*] +)?\*\*[^*]+\*\*/) {
+          sub(/^([-*] +)?\*\*/, "", line); sub(/\*\*.*$/, "", line); heads[f] = heads[f] "\n" line
+        }
+      }
+      close(f)
+    }
+    {
+      # $1 file, $2 line, $3 citation text
+      c = $3
+      spec = c; sub(/^`/, "", spec); sub(/[` ].*$/, "", spec)
+      sect = c; sub(/^[^"]*"/, "", sect); sub(/".*$/, "", sect); gsub(/`/, "", sect)
+      if (spec ~ /\// && spec !~ /^specs\//) {
+        if ((getline tmp < spec) < 0) next
+        close(spec)
+      } else if (spec !~ /^specs\//) {
+        if ((getline tmp < ("specs/" spec)) >= 0) { close("specs/" spec); spec = "specs/" spec }
+        else if ((getline tmp < spec) < 0) next
+        else close(spec)
+      } else if ((getline tmp < spec) < 0) next
+      else close(spec)
+      sections(spec)
+      if (index(tolower(heads[spec]), tolower(sect)) == 0)
+        printf "%s:%s: %s has no section \"%s\"\n", $1, $2, spec, sect
+    }'
+}
+
+# A path written relative to a crate or module (`tests/it.rs` in a crate's
+# section) is fine when some tracked file ends with it.
+tracked=$(mktemp); trap 'rm -f "$tracked"' EXIT
+git ls-files 2>/dev/null > "$tracked"
+tracked_suffix() {
+  awk -v s="/$1" 'length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s { found = 1; exit }
+    END { exit !found }' "$tracked"
+}
+if [ "${#followed[@]}" -gt 0 ]; then
+  while IFS=$'\t' read -r f line p; do
+    # Only things shaped like repo paths: the first segment exists here, or
+    # it names a file by a source or document extension (a removed directory).
+    [[ -e "${p%%/*}" || "$p" =~ \.(rs|md|toml|ts|tsx|js|mjs|json|sh|ya?ml|py|go|sql|proto)$ ]] || continue
+    [ -n "$PATH_IGNORE" ] && [[ "$p" =~ $PATH_IGNORE ]] && continue
+    # Relative to the repository, or to the citing file (a skill's references/).
+    # A gitignored path (generated code, a local build) is not a stale one.
+    [ -e "$p" ] || [ -e "$(dirname "$f")/$p" ] || git check-ignore -q "$p" 2>/dev/null || tracked_suffix "$p" ||
+      err "$f:$line: \`$p\` does not exist"
+  done < <(tokens "${followed[@]}")
+fi
+
+# --- module headers -----------------------------------------------------------
+sources=()
+if [ "$HEADERS" != off ]; then
+  mapfile -t headers < <("$here/map" --all)
+  for entry in "${headers[@]}"; do
+    f="${entry%%$'\t'*}"; first="${entry#*$'\t'}"
+    [ -n "$f" ] || continue
+    sources+=("$f")
+    [[ "$f" =~ $HEADER_EXEMPT ]] && continue
+    if [ -z "$first" ]; then
+      if [ "$HEADERS" = required ]; then err "$f: no module header (first line: what this module owns)"; else warn "$f: no module header"; fi
+    fi
+  done
+  if [ "${#sources[@]}" -gt 0 ]; then
+    while read -r n f; do
+      [ "$f" = total ] && continue
+      [ "$n" -le "$WARN_SOURCE" ] || warn "$f: $n lines (over $WARN_SOURCE: split along the module's seams)"
+    done < <(printf '%s\0' "${sources[@]}" | xargs -0 wc -l)
+  fi
+fi
+
+# --- section citations, in the followed files and the source comments ---------
+# In source files they follow CITE_SOURCES (error, warn or off): a project
+# whose source edits cost a long rerun fixes them with the next real change.
+cite_re='`?[A-Za-z0-9_./-]*[A-Za-z0-9_-]+\.md`? "[^"]+"'
+while read -r msg; do
+  [ -n "$msg" ] && err "$msg"
+done < <(
+  [ "${#followed[@]}" -gt 0 ] && grep -HnoE "$cite_re" "${followed[@]}" 2>/dev/null |
+    sed -E 's/^([^:]+):([0-9]+):/\1\t\2\t/' | citations
+)
+if [ "$CITE_SOURCES" != off ] && [ "${#sources[@]}" -gt 0 ]; then
+  while read -r msg; do
+    [ -n "$msg" ] || continue
+    if [ "$CITE_SOURCES" = warn ]; then warn "$msg"; else err "$msg"; fi
+  done < <(printf '%s\0' "${sources[@]}" | xargs -0 grep -HnoE "$cite_re" 2>/dev/null |
+    sed -E 's/^([^:]+):([0-9]+):/\1\t\2\t/' | citations)
+fi
+
+# --- backlog and decisions -----------------------------------------------------
+counter() { # file prefix label
+  local file="$1" pre="$2" max used dups
+  [ -f "$file" ] || return 0
+  max=$(grep -oE "\*\*Max[^*]*${pre}[0-9]+\*\*" "$file" | grep -oE '[0-9]+' | head -1)
+  if [ -z "$max" ]; then
+    grep -qE "^#+ ${pre}[0-9]+" "$file" && err "$file: numbered ${pre} entries but no **Max …: ${pre}<n>** line"
+    return
+  fi
+  used=$( { grep -oE "^#+ ${pre}[0-9]+" "$file"; ls plans/archive 2>/dev/null | grep -oE "^${pre}[0-9]+"; } |
+    grep -oE '[0-9]+' | sed 's/^0*//; s/^$/0/' | sort -n)
+  [ -z "$used" ] || [ "$(tail -1 <<<"$used")" -le "$max" ] ||
+    err "$file: ${pre}$(tail -1 <<<"$used") is used but the Max line says ${pre}$max"
+  dups=$(grep -oE "^#+ ${pre}[0-9]+" "$file" | sort | uniq -d | tr '\n' ' ')
+  [ -z "$dups" ] || err "$file: numbers used twice: $dups"
+}
+counter plans/backlog.md B
+counter plans/decisions.md D
+
+# --- specs index ------------------------------------------------------------------
+for f in specs/*.md; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  case "$b" in README.md|TEMPLATE.md) continue ;; esac
+  grep -q "$b" specs/README.md 2>/dev/null || err "$f: not in the specs/README.md index"
+  n=$(wc -l < "$f")
+  [ "$n" -le "$WARN_SPEC" ] || warn "$f: $n lines (over $WARN_SPEC: split it by area)"
+done
+
+if [ "$errors" -gt 0 ]; then
+  echo "check-agent-docs: $errors errors, $warnings warnings"
+  exit 1
+fi
+echo "check-agent-docs: ok ($warnings warnings)"

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Session orientation in one bounded print: one command instead of a handful
+# of file reads.
+#
+#   scripts/orient           branch, working tree, recent commits, the state file,
+#                            the handoff, the open milestone's next tasks, backlog
+#   scripts/orient --brief   the same without the commit list and working-tree
+#                            file list (the Claude Code SessionStart hook)
+set -uo pipefail
+# The repository: these scripts may live in scripts/ or deeper (AW_SCRIPTS).
+here="$(cd "$(dirname "$0")" && pwd)"
+root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || root="$(cd "$here/.." && pwd)"
+cd "$root" || exit 1
+brief=0; [ "${1:-}" = "--brief" ] && brief=1
+STATE_FILE="plans/state.md"; HANDOFF_AT=350k
+# shellcheck source=/dev/null
+[ -f .claude/aw/config ] && . .claude/aw/config
+
+name=$(basename "$root")
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  branch=$(git branch --show-current 2>/dev/null); branch=${branch:-detached}
+  dirty=$(git status --porcelain 2>/dev/null | wc -l)
+  last=$(git log -1 --format='%h %s (%cr)' 2>/dev/null || echo "no commits")
+  echo "== $name · branch $branch · $dirty uncommitted · last: $last"
+  if [ "$brief" = 0 ]; then
+    git status --short 2>/dev/null | head -20
+    [ "$dirty" -gt 20 ] && echo "   … $((dirty - 20)) more"
+    echo "== recent commits"; git log --oneline -8 2>/dev/null
+  fi
+else
+  echo "== $name · not a git repository"
+fi
+[ "${HANDOFF_AT:-0}" != 0 ] &&
+  echo "== hand off past $HANDOFF_AT of context (handoff skill; HANDOFF_AT in .claude/aw/config)"
+
+if [ -f "$STATE_FILE" ]; then
+  echo "== $STATE_FILE"
+  # The header paragraph is for editors, not for orientation: start at the first section.
+  awk '/^## /{p=1} p' "$STATE_FILE" | grep -v '^[[:space:]]*$'
+fi
+
+if [ -f .tmp/handoff.md ]; then
+  echo "== HANDOFF .tmp/handoff.md ($(date -r .tmp/handoff.md '+%F %R')): read it in full before continuing (session-start skill)"
+  awk '/^## Next steps/{p=1; next} /^## /{p=0} p' .tmp/handoff.md | grep -v '^[[:space:]]*$' | head -6
+fi
+
+# The open milestone: a milestone file whose Status is not Done.
+for f in plans/milestones/M*.md; do
+  [ -f "$f" ] || continue
+  grep -qiE '^Status: *(Done|Closed|Abandoned)' "$f" && continue
+  done_n=$(grep -cE '^[[:space:]]*- \[x\]' "$f"); open_n=$(grep -cE '^[[:space:]]*- \[ \]' "$f")
+  echo "== open milestone $f: $done_n done, $open_n open"
+  grep -m 3 -E '^[[:space:]]*- \[ \]' "$f"
+done
+
+if [ -f plans/backlog.md ]; then
+  max=$(grep -oE 'Max item: B[0-9]+' plans/backlog.md | head -1)
+  open=$(awk '/^## Open/{p=1; next} /^## /{p=0} p && /^### B[0-9]+/' plans/backlog.md | wc -l)
+  echo "== backlog: $open open (${max:-no Max line})"
+fi
+
+if [ -e .tmp/heavy.lock ] && ! flock -n .tmp/heavy.lock true 2>/dev/null; then
+  echo "== RUNNING: heavy run $(cat .tmp/heavy.lock.owner 2>/dev/null) (source edits are frozen until it ends)"
+fi
+exit 0

@@ -1,0 +1,64 @@
+# Project settings read by scripts/ and the hooks (sourced as shell). Owned by
+# the project: `aw upgrade` never overwrites this file.
+
+# Where module headers live: scripts/map lists these files and
+# scripts/check-agent-docs checks them. Space-separated globs of directories.
+SRC_GLOBS="crates/*/src"
+
+# File extensions that carry a module header.
+SRC_EXT="rs"
+
+# Module headers: required (an error when missing), warn, or off.
+HEADERS="required"
+
+# Files that need no header of their own (a regex over the path): unit-test
+# modules, whose parent's header covers them.
+HEADER_EXEMPT='(^|/)tests(\.rs$|/)'
+
+# The file that says what is true now (printed at session start, budgeted).
+STATE_FILE="plans/state.md"
+
+# When to hand off: past this much context, the context-watch hook tells the
+# agent to stop starting work and run the handoff skill. Tokens (350k) or a
+# percent of CONTEXT_WINDOW (35%); capped at 85% of the window so it comes
+# before Claude Code compacts on its own. 0 turns the hook off.
+# 350k is 35% of a 1M window. CONTEXT_WINDOW: the model's window in tokens
+# (the /context command shows it).
+HANDOFF_AT="35%"
+CONTEXT_WINDOW="1000000"
+
+# The release lane. Empty: scripts/check --all runs the workspace checks
+# itself. A command here replaces them (after the agent-doc checks), e.g.
+# RELEASE_CMD="scripts/logged --heavy gate scripts/gate --release".
+RELEASE_CMD=""
+
+# Guard hook rules to enforce (.claude/hooks/guard.sh): pipe (no build|tail),
+# tests (commits that weaken tests), git (ask before outward-facing git),
+# freeze (no source edits during a heavy run).
+GUARD="pipe tests git freeze"
+
+# Skills Codex must not see (only Claude Code runs them).
+CODEX_HIDDEN="codex"
+
+# Backticked paths that name files outside this repository (another
+# project's file a spec cites): a regex; scripts/check-agent-docs skips them.
+PATH_IGNORE=""
+
+# Where aw's own scripts live (map, orient, check-agent-docs). scripts/ by
+# default; a project whose tooling hashes scripts/ (a gate keyed on its
+# inputs) can keep them under .claude/scripts instead. Move them with git mv,
+# set this, then aw upgrade.
+AW_SCRIPTS="scripts"
+
+# Section citations in source comments: error, warn or off.
+CITE_SOURCES="error"
+
+# Line budgets. Always-loaded files fail the check above budget; the others warn.
+BUDGET_AGENTS=200
+BUDGET_STATE=60
+BUDGET_SKILL=200
+WARN_SPEC=1500
+WARN_SOURCE=800
+
+# The branch work merges into.
+MAIN_BRANCH="main"

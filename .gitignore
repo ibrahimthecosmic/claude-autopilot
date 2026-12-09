@@ -1,0 +1,6 @@
+/target
+/.tmp
+CLAUDE.local.md
+.claude/settings.local.json
+*.aw-new
+*.aw-old

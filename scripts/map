@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Where code lives, from the module headers in the code itself (never a
+# hand-written map, which goes stale).
+#
+#   scripts/map               each crate (or source root): its header line and file count
+#   scripts/map <crate|dir>   every module of one crate: path and header line
+#   scripts/map -g <regex>    modules whose path or header matches (case-insensitive)
+#   scripts/map --missing     files with no header
+#   scripts/map --all         every file: path<TAB>header (for tools)
+#
+# A header is the file's leading doc comment: `//!` lines in Rust, a leading
+# `//` or `/** … */` comment in TypeScript/JavaScript, a docstring or `#`
+# comment in Python. Its first sentence says what the module owns; that
+# sentence is what this prints. Settings: SRC_GLOBS and SRC_EXT in
+# .claude/aw/config.
+set -uo pipefail
+# The repository: these scripts may live in scripts/ or deeper (AW_SCRIPTS).
+here="$(cd "$(dirname "$0")" && pwd)"
+root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || root="$(cd "$here/.." && pwd)"
+cd "$root" || exit 1
+SRC_GLOBS="crates/*/src"; SRC_EXT="rs"
+# shellcheck source=/dev/null
+[ -f .claude/aw/config ] && . .claude/aw/config
+
+# Reads file paths on stdin; prints path<TAB>first header line for each, in
+# one process (a large tree has thousands of files).
+headers() {
+  awk '
+    # The summary: the first sentence of the first paragraph (the rustdoc
+    # convention), however the comment wraps it; at most 160 characters.
+    function summary(t,    cut) {
+      gsub(/[[:space:]]+/, " ", t); sub(/^ /, "", t); sub(/ $/, "", t)
+      if (match(t, /[.!?]( |$)/)) t = substr(t, 1, RSTART)
+      if (length(t) > 160) t = substr(t, 1, 157) "..."
+      return t
+    }
+    function done_(t) { return t ~ /[.!?]( |$)/ }
+    function header(f,    line, n, kind, text, rs, started) {
+      rs = (f ~ /\.rs$/); n = 0; kind = ""; text = ""
+      while ((getline line < f) > 0) {
+        n++
+        if (kind == "") {
+          if (n == 1 && line ~ /^#!/ && line !~ /^#!\[/) continue
+          if (line ~ /^[[:space:]]*$/ || line ~ /^#!\[/) continue
+          if (line ~ /^\/\/!/) kind = "inner"
+          else if (line ~ /^\/\*/) { kind = "block"; sub(/^\/\*\*?/, "", line) }
+          else if (!rs && line ~ /^\/\/[^\/]/) kind = "line"
+          else if (line ~ /^"""/) { kind = "doc"; sub(/^"""/, "", line) }
+          else if (f ~ /\.py$/ && line ~ /^#/) kind = "hash"
+          else break
+        } else if (kind == "inner" && line !~ /^\/\/!/) break
+        else if (kind == "line" && line !~ /^\/\/[^\/]/) break
+        else if (kind == "hash" && line !~ /^#/) break
+        # Strip the comment marker, then end the paragraph on a blank line.
+        if (kind == "inner") sub(/^\/\/![[:space:]]?/, "", line)
+        else if (kind == "line") sub(/^\/\/[[:space:]]?/, "", line)
+        else if (kind == "hash") sub(/^#[[:space:]]?/, "", line)
+        else if (kind == "block") {
+          if (line ~ /\*\//) { sub(/\*\/.*$/, "", line); sub(/^[[:space:]]*\*?[[:space:]]?/, "", line); text = text " " line; break }
+          sub(/^[[:space:]]*\*[[:space:]]?/, "", line)
+        } else if (kind == "doc") {
+          if (line ~ /"""/) { sub(/""".*$/, "", line); text = text " " line; break }
+        }
+        if (line ~ /^[[:space:]]*$/) { if (text ~ /[^[:space:]]/) break; else continue }
+        text = text " " line
+        if (done_(text)) break
+      }
+      close(f)
+      return summary(text)
+    }
+    { printf "%s\t%s\n", $0, header($0) }
+  '
+}
+
+roots() {
+  local g d
+  for g in $SRC_GLOBS; do
+    for d in $g; do [ -d "$d" ] && echo "$d"; done
+  done
+}
+
+files_under() { # dir...
+  local ext args=()
+  for ext in $SRC_EXT; do args+=(-o -name "*.$ext"); done
+  find "$@" -type f \( "${args[@]:1}" \) -not -path '*/node_modules/*' -not -path '*/target/*' | sort
+}
+
+# The file that documents a source root: lib.rs/main.rs, index.ts, __init__.py.
+root_file() {
+  local f
+  for f in lib.rs main.rs mod.rs index.ts index.tsx mod.ts main.ts index.js __init__.py; do
+    [ -f "$1/$f" ] && { echo "$1/$f"; return; }
+  done
+}
+
+label() { # crates/foo/src -> foo
+  case "$1" in */src) basename "$(dirname "$1")" ;; *) echo "$1" ;; esac
+}
+
+mapfile -t ROOTS < <(roots)
+all_files() { [ "${#ROOTS[@]}" -gt 0 ] && files_under "${ROOTS[@]}"; }
+
+case "${1:-}" in
+  "")
+    for r in "${ROOTS[@]}"; do
+      rf=$(root_file "$r"); n=$(files_under "$r" | wc -l)
+      h=""; [ -n "$rf" ] && h=$(headers <<<"$rf" | cut -f2-)
+      printf '%-28s %4s files  %s\n' "$(label "$r")" "$n" "${h:-(no header)}"
+    done
+    echo "(scripts/map <crate> for its modules, scripts/map -g <regex> to search)"
+    ;;
+  -g)
+    pat="${2:?scripts/map -g <regex>}"
+    all_files | headers | awk -F'\t' -v pat="$pat" '
+      BEGIN { pat = tolower(pat) }
+      tolower($1 " " $2) ~ pat { printf "%s  %s\n", $1, ($2 == "" ? "(no header)" : $2) }'
+    ;;
+  --all) all_files | headers ;;
+  --missing) all_files | headers | awk -F'\t' '$2 == "" { print $1 }' ;;
+  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    want="${1%/}"; found=0
+    for r in "${ROOTS[@]}"; do
+      if [ "$(label "$r")" = "$want" ] || [ "$r" = "$want" ]; then
+        found=1
+        files_under "$r" | headers | awk -F'\t' -v r="$r/" '{ sub("^" r, "", $1); printf "%s  %s\n", $1, $2 }'
+      fi
+    done
+    [ "$found" = 1 ] || { echo "scripts/map: no source root named $want (scripts/map lists them)" >&2; exit 1; }
+    ;;
+esac
