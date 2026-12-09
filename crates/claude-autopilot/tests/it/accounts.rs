@@ -140,3 +140,106 @@ fn list_exits_1_on_an_invalid_file() {
     assert!(text.contains("cswap list failed"), "{text}");
     assert!(text.contains("a2@x"), "{text}");
 }
+
+/// The accounts screen on a test pty, with the fake cswap `c`.
+fn screen(name: &str, c: &Cswap) -> crate::harness::Wrapped {
+    let fake = crate::harness::fake_claude(name);
+    let bin = c.bin();
+    let mut w = crate::harness::start_with(&fake, &["accounts"], 24, 100, &[("CSWAP", &bin)]);
+    w.expect("claude-autopilot accounts");
+    w.expect("a3@x");
+    w
+}
+
+/// The exit code, and every byte the program wrote before it exited
+/// (`exit_code` stops reading at the exit).
+fn finish(w: &mut crate::harness::Wrapped) -> i32 {
+    let code = w.exit_code().expect("exits");
+    let _ = rustix::io::ioctl_fionbio(&w.master, true);
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = rustix::io::read(&w.master, &mut buf) {
+        if n == 0 {
+            break;
+        }
+        w.output.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    code
+}
+
+fn cooked(w: &crate::harness::Wrapped) -> bool {
+    let t = rustix::termios::tcgetattr(&w.master).expect("termios");
+    t.local_modes
+        .contains(rustix::termios::LocalModes::ICANON | rustix::termios::LocalModes::ECHO)
+}
+
+#[test]
+fn screen_edits_and_saves() {
+    let reset = now() + 3600;
+    let c = Cswap::new(
+        "screen-edit",
+        2,
+        &[
+            account(1, 10.0, reset),
+            account(2, 20.0, reset),
+            account(3, 30.0, reset),
+        ],
+    );
+    let mut w = screen("screen-edit", &c);
+    // a1 ranked; a3 off; a2's threshold 95; save; quit.
+    w.send(b"p");
+    w.send(b"jjx");
+    w.send(b"kt95\r");
+    w.send(b"s");
+    w.expect("saved; running sessions apply it");
+    w.send(b"q");
+    assert_eq!(finish(&mut w), 0, "{}", w.output);
+    assert!(w.output.contains("\x1b[?1049l"));
+    let file = w.dir.join("xdg-config/claude-autopilot/accounts");
+    let text = std::fs::read_to_string(&file).expect("saved");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        ["a1@x ranked", "a2@x quota warn=95", "a3@x off"],
+        "{text}"
+    );
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&file).expect("file").permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        std::fs::read_dir(file.parent().expect("dir"))
+            .expect("dir")
+            .all(|e| !e
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")),
+        "no temporary file left"
+    );
+    assert!(cooked(&w));
+}
+
+#[test]
+fn screen_restores_the_terminal() {
+    let reset = now() + 3600;
+    let c = Cswap::new(
+        "screen-restore",
+        2,
+        &[account(2, 20.0, reset), account(3, 30.0, reset)],
+    );
+    // Ctrl-C, with a change unsaved: no file written.
+    let mut w = screen("screen-restore", &c);
+    assert!(w.output.contains("\x1b[?1049h"), "alternate screen entered");
+    w.send(b"p\x03");
+    assert_eq!(finish(&mut w), 0);
+    assert!(w.output.contains("\x1b[?1049l"), "{:?}", w.output);
+    assert!(w.output.contains("\x1b[?25h"));
+    assert!(cooked(&w));
+    assert!(!w.dir.join("xdg-config/claude-autopilot/accounts").exists());
+    // SIGTERM: restored too, exit 128 + 15.
+    let mut w = screen("screen-restore-term", &c);
+    w.signal(rustix::process::Signal::TERM);
+    assert_eq!(finish(&mut w), 143);
+    assert!(w.output.contains("\x1b[?1049l"), "{:?}", w.output);
+    assert!(cooked(&w));
+}

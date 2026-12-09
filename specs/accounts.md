@@ -222,6 +222,14 @@ starts a session, like the client subcommands (`specs/autopilot.md`
 - No timers and no background work: it redraws on a key, a resize or a
   finished `cswap list`.
 
+*Built:* `cswap list` runs in the foreground, with "reading cswap list…"
+on the screen; keys typed meanwhile are read after it. Esc quits like
+`q`. SIGTERM and SIGHUP end the screen with status 128 + the signal, the
+terminal restored. `p` on an `off` row is refused with a hint (`x`
+first). On save, a `quota` account with no threshold of its own gets no
+line unless the file already had one (an account no line names is
+`quota`), so saving without edits does not list every account.
+
 ### `status`
 
 `status` and `status --json` add the policy in force (none, valid, last
@@ -363,5 +371,5 @@ screen**.
   `claude-autopilot` `it::accounts` `screen_edits_and_saves`,
   `screen_restores_the_terminal`
 - With a ranked order set, a live run switches back to rank 1 after its
-  reset — `scripts/live-check --warn-at N switch-back` (moves every
-  session: ask first)
+  reset — `scripts/live-check switch-back` (moves every session: ask
+  first; `--dry-run` prints the plan only)

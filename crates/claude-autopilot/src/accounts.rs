@@ -23,6 +23,15 @@ const LIST_MAX: u64 = 1024 * 1024;
 pub fn run(args: &[String]) -> u8 {
     match args {
         [flag] if flag == "--list" => list(),
+        [] => {
+            if !(rustix::termios::isatty(rustix::stdio::stdin())
+                && rustix::termios::isatty(rustix::stdio::stdout()))
+            {
+                eprintln!("claude-autopilot accounts: the screen needs a terminal; use --list");
+                return 2;
+            }
+            crate::accounts_screen::run(&Context::load())
+        }
         _ => {
             eprintln!("usage: claude-autopilot accounts [--list]");
             2
