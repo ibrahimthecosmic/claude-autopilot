@@ -8,7 +8,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 - Milestone: M2 (control socket, hooks, status line, planner skeleton, log), `plans/milestones/M2-control-socket.md`, branch `m2-control-socket`. T1–T3 done (spec gaps D13; core protocol and planner; socket, log, timers in the loop); T4 next.
 - M1 done (pass-through, live-checked); v0.1.0 released.
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D13. Backlog: B1 (Ctrl-Z).
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D14. Backlog: B1 (Ctrl-Z).
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight

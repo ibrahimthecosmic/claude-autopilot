@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D13**. Newest first. Grep, never read whole:
+**Max: D14**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,16 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D14 · 2026-12-09 · Library errors written by hand, no thiserror
+
+**Decision.** Each library crate's error enum implements `Display` and
+`std::error::Error` by hand (`HookError`, `ProtocolError` in the core);
+AGENTS.md says so. **Why.** `thiserror` pulls in proc-macro2, quote and
+syn, the same build weight the user declined for serde (derive); the
+enums are small and the impls a few lines each. **Rejected.** `thiserror`:
+heavier build for little code saved. **Source.** User, 2026-12-09: "Do
+what's best", asked whether to keep hand-written impls or add thiserror.
 
 ## D13 · 2026-12-09 · Client subcommands win; status finds wrappers; status line not delayed
 
