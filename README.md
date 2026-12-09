@@ -18,8 +18,8 @@ limit.
 > "session belongs to another account" prompt after its own switch, or
 > waits for the reset. Started with poweroff allowed, it powers the machine
 > off when Claude asks, once Claude's last turn has ended and nothing is
-> left running. Ctrl-Z does not suspend the session (known, being worked
-> on). The design is in [specs/autopilot.md](specs/autopilot.md) and the
+> left running. Ctrl-Z and `fg` suspend and resume the session as with
+> plain `claude`. The design is in [specs/autopilot.md](specs/autopilot.md) and the
 > build order in [plans/roadmap.md](plans/roadmap.md).
 
 ## What it does
