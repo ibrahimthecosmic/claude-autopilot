@@ -8,6 +8,7 @@ use claude_autopilot_core::planner::{
 };
 use claude_autopilot_core::protocol::Request;
 use claude_autopilot_core::request::{Compact, Then};
+use claude_autopilot_core::snapshot::Snapshot;
 use serde_json::json;
 
 use crate::support::{compact, ev, idle, printed, request, written};
@@ -84,6 +85,32 @@ fn requested_compaction_types_once_and_continues_once() {
     r.at(90, Input::Timer(Timer::Type));
     assert_eq!(r.typed(), format!("/compact\r{continue_text}\r"));
     assert!(r.p.failures().is_empty(), "{:?}", r.p.failures());
+}
+
+#[test]
+fn the_compacts_own_prompt_id_is_no_turn() {
+    let mut r = Run::new();
+    let snap = |id: &str| {
+        Input::Snapshot(Snapshot::from_json(
+            &json!({"session_id": "s", "version": "2.1.340", "prompt_id": id}),
+        ))
+    };
+    r.at(0, snap("p-before"));
+    r.compact(compact(Then::Continue));
+    // Claude Code's status line reports the `/compact` prompt just after.
+    r.at(10, snap("p-compact"));
+    assert_eq!(r.p.state(), TurnState::Settling);
+    r.at(13, Input::Timer(Timer::Settle));
+    assert!(
+        r.typed()
+            .ends_with("Autopilot: compaction done. Continue the task."),
+        "{}",
+        r.typed()
+    );
+    // A later prompt_id is a turn again.
+    r.at_ms(13_500, Input::Timer(Timer::Enter));
+    r.at(20, snap("p-next"));
+    assert_eq!(r.p.state(), TurnState::Busy);
 }
 
 #[test]

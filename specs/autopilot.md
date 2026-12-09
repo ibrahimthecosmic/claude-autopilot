@@ -244,7 +244,9 @@ The planner's view of the session, from events only:
 - **Busy**: on `UserPromptSubmit`, `PreToolUse`/`PostToolUse` without
   `agent_id`, or a snapshot whose `prompt_id` is known and differs from
   the last known one (a first `prompt_id` does not count: a resumed
-  session can show its old one).
+  session can show its old one; nor does the first after a compaction
+  ends, the `/compact`'s own, which the status line reports after
+  `PostCompact` and `SessionStart(compact)`).
 - **Settling**: on `Stop` the wrapper did not block, on `StopFailure`, on
   `Notification(idle_prompt)`, or on an Esc / Ctrl-C keystroke from the
   user while Busy. Any Busy event returns to Busy. After 3 s with no hook
@@ -595,6 +597,7 @@ Tests are named when the milestone that builds them opens.
   `unreadable_user_settings_leave_the_arguments_unchanged`.
 - Turn state (M2): `crates/claude-autopilot-core/tests/it/planner.rs`:
   `starting_until_session_start`, `busy_on_prompt_tools_and_new_prompt_id`,
+  `the_compacts_own_prompt_id_is_no_turn` (in `compaction.rs`),
   `settles_then_idle_after_3s_without_events`,
   `esc_or_ctrl_c_while_busy_settles`, `other_session_events_are_dropped`,
   `clear_adopts_the_new_session_id`, `subagent_events_change_no_state`,
