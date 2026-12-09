@@ -378,6 +378,8 @@ struct Run {
     p: Planner,
     now: Duration,
     typed: Vec<u8>,
+    /// How much of `typed` the last `idle` reported.
+    mark: usize,
     actions: Vec<Action>,
 }
 
@@ -385,10 +387,15 @@ impl Run {
     fn new() -> Self {
         let mut p = account_planner(4);
         usage(&mut p, "p1", 95.0, 10.0, T);
+        Run::on(p)
+    }
+
+    fn on(p: Planner) -> Self {
         Run {
             p,
             now: T,
             typed: Vec::new(),
+            mark: 0,
             actions: Vec::new(),
         }
     }
@@ -419,27 +426,34 @@ impl Run {
             "PreCompact",
             &json!({"trigger": "manual", "custom_instructions": null}),
         ));
-        self.after(Duration::from_secs(5))
-            .feed(ev("PostCompact", &json!({"trigger": "manual"})))
+        let end = self
+            .after(Duration::from_secs(5))
+            .feed(ev("PostCompact", &json!({"trigger": "manual"})));
+        self.mark = self.typed.len();
+        end
     }
 
-    /// Settles to Idle and lets the typing rules pass; returns what was typed then.
+    /// Settles to Idle and lets the typing rules pass; returns what was
+    /// typed since the last call (by the inputs fed in between too).
     fn idle(&mut self) -> String {
-        let before = self.typed.len();
         self.after(SETTLE).feed(Input::Timer(Timer::Settle));
         self.feed(Input::Timer(Timer::Type));
         self.after(Duration::from_millis(500))
             .feed(Input::Timer(Timer::Enter));
-        String::from_utf8(self.typed[before..].to_vec()).expect("text")
+        let text = String::from_utf8(self.typed[self.mark..].to_vec()).expect("text");
+        self.mark = self.typed.len();
+        text
     }
 
     /// Claude Code receives the typed continue message, and the turn ends
     /// without completing (a failure that is only logged).
-    fn turn_fails(&mut self) {
+    /// Its status line shows the 5-hour window at 95% under `prompt`.
+    fn turn_fails(&mut self, prompt: &str) {
         self.feed(ev(
             "UserPromptSubmit",
             &json!({"prompt": continue_message(None)}),
         ));
+        usage(&mut self.p, prompt, 95.0, 10.0, self.now);
         self.feed(ev("StopFailure", &json!({"error": "billing_error"})));
         self.after(SETTLE).feed(Input::Timer(Timer::Settle));
     }
@@ -512,12 +526,7 @@ fn account_check_after_a_typed_compaction_before_the_continue() {
     // Not exhausted: no check, the continue at once.
     let mut p = account_planner(4);
     usage(&mut p, "p1", 50.0, 10.0, T);
-    let mut r = Run {
-        p,
-        now: T,
-        typed: Vec::new(),
-        actions: Vec::new(),
-    };
+    let mut r = Run::on(p);
     let end = r.compact(compact(Then::Continue));
     assert!(!has(&end, &Action::Lock));
     assert!(r.idle().starts_with("Autopilot: compaction done."));
@@ -587,12 +596,7 @@ fn no_computable_reset_ends_the_check_with_a_failure_notice() {
     let v = json!({"session_id": "s", "prompt_id": "p1", "rate_limits": {
         "five_hour": {"used_percentage": 95.0, "resets_at": null}}});
     p.on_event(Input::Snapshot(Snapshot::from_json(&v)), T);
-    let mut r = Run {
-        p,
-        now: T,
-        typed: Vec::new(),
-        actions: Vec::new(),
-    };
+    let mut r = Run::on(p);
     r.compact(compact(Then::Continue));
     r.feed(Input::Locked(true));
     r.status(4);
@@ -681,7 +685,7 @@ fn at_most_6_switches_an_hour_and_3_cycles() {
             r.list(&[acct(4, "ok", (95.0, Some(SOON)), (10.0, None))]);
             r.feed(Input::Wall(SOON + 300));
             r.idle();
-            r.turn_fails();
+            r.turn_fails(&format!("c{i}"));
             r.actions.clear();
         } else {
             assert!(!has(&r.actions, &Action::Lock), "{:?}", r.actions);
@@ -773,4 +777,152 @@ fn cancel_ends_a_limit_wait() {
     );
     assert_eq!(r.p.status_json()["limit_wait"], Value::Null);
     assert_eq!(r.idle(), "", "the continue is not typed");
+}
+
+// Failures: a limit hit without a handoff, transient errors.
+
+use claude_autopilot_core::planner::{FALLBACK_INSTRUCTIONS, RETRY_DELAYS, retry_message};
+
+impl Run {
+    /// Goes through the check's lock, status and list, switching to `to`.
+    fn check_switches_to(&mut self, to: u64) {
+        assert!(self.actions.contains(&Action::Lock), "{:?}", self.actions);
+        self.feed(Input::Locked(true));
+        let current = self.p.account().expect("known");
+        self.status(current);
+        self.list(&[acct(to, "ok", (10.0, None), (10.0, None))]);
+        self.cswap(Cswap::Switch(to), Ok(String::new()));
+        assert_eq!(self.p.account(), Some(to));
+    }
+}
+
+#[test]
+fn rate_limit_failure_switches_then_compacts_then_continues() {
+    let mut p = account_planner(4);
+    usage(&mut p, "p1", 40.0, 10.0, T);
+    let mut r = Run::on(p);
+    r.feed(ev("UserPromptSubmit", &json!({"prompt": "work"})));
+    r.feed(ev("StopFailure", &json!({"error": "rate_limit"})));
+    // Switch first: compaction needs quota.
+    assert_eq!(r.idle(), "");
+    r.check_switches_to(1);
+    // Then /compact with the fallback instructions.
+    assert_eq!(r.idle(), "/compact\r");
+    let a = r.after(Duration::from_secs(1)).feed(ev(
+        "PreCompact",
+        &json!({"trigger": "manual", "custom_instructions": null}),
+    ));
+    assert_eq!(printed(&a).as_deref(), Some(FALLBACK_INSTRUCTIONS));
+    r.actions.clear();
+    r.after(Duration::from_secs(5))
+        .feed(ev("PostCompact", &json!({"trigger": "manual"})));
+    assert!(
+        !r.actions.contains(&Action::Lock),
+        "the new account is not exhausted"
+    );
+    // Then the continue message, once.
+    assert_eq!(r.idle(), format!("{}\r", continue_message(None)));
+    assert_eq!(r.typed(), format!("/compact\r{}\r", continue_message(None)));
+
+    // With a request pending, its instructions and handoff.
+    let mut p = account_planner(4);
+    usage(&mut p, "p1", 40.0, 10.0, T);
+    let mut r = Run::on(p);
+    r.feed(ev("UserPromptSubmit", &json!({"prompt": "work"})));
+    let mut c = compact(Then::Continue);
+    c.handoff = Some("/w/.tmp/handoff.md".into());
+    request(&mut r.p, Request::Compact(c), r.now);
+    r.feed(ev("StopFailure", &json!({"error": "rate_limit"})));
+    r.check_switches_to(1);
+    assert_eq!(r.idle(), "/compact\r");
+    let a = r.after(Duration::from_secs(1)).feed(ev(
+        "PreCompact",
+        &json!({"trigger": "manual", "custom_instructions": null}),
+    ));
+    assert_eq!(printed(&a).as_deref(), Some("Keep the task."));
+    r.after(Duration::from_secs(5))
+        .feed(ev("PostCompact", &json!({"trigger": "manual"})));
+    assert_eq!(
+        r.idle(),
+        format!("{}\r", continue_message(Some("/w/.tmp/handoff.md")))
+    );
+}
+
+#[test]
+fn rate_limit_while_compacting_restarts_the_flow_with_the_request() {
+    let mut r = Run::new();
+    r.feed(Input::Request(Request::Compact(compact(Then::Continue))));
+    r.after(Duration::from_millis(500))
+        .feed(Input::Timer(Timer::Enter));
+    r.after(Duration::from_secs(1)).feed(ev(
+        "PreCompact",
+        &json!({"trigger": "manual", "custom_instructions": null}),
+    ));
+    r.feed(ev("StopFailure", &json!({"error": "rate_limit"})));
+    assert_eq!(r.p.state(), TurnState::Idle);
+    assert!(
+        r.failures().is_empty(),
+        "no failure notice: {:?}",
+        r.failures()
+    );
+    assert!(r.p.pending().is_some(), "the request waits for the check");
+    r.check_switches_to(1);
+    r.idle();
+    // The first /compact got its PreCompact, then failed for lack of
+    // quota: once more, on the new account.
+    assert_eq!(r.typed(), "/compact\r/compact\r");
+    let a = r.after(Duration::from_secs(1)).feed(ev(
+        "PreCompact",
+        &json!({"trigger": "manual", "custom_instructions": null}),
+    ));
+    assert_eq!(printed(&a).as_deref(), Some("Keep the task."));
+}
+
+#[test]
+fn transient_failure_retries_after_1_5_15_min_then_stops() {
+    let mut r = Run::new();
+    for (i, delay) in RETRY_DELAYS.iter().enumerate() {
+        r.feed(ev("UserPromptSubmit", &json!({"prompt": "x"})));
+        let a = r.feed(ev("StopFailure", &json!({"error": "server_error"})));
+        assert_eq!(timer(&a, Timer::Retry), Some(r.now + *delay), "retry {i}");
+        assert_eq!(r.idle(), "", "not before the delay");
+        r.after(*delay).feed(Input::Timer(Timer::Retry));
+        assert_eq!(r.idle(), format!("{}\r", retry_message("server_error")));
+    }
+    r.feed(ev(
+        "UserPromptSubmit",
+        &json!({"prompt": retry_message("server_error")}),
+    ));
+    let a = r.feed(ev("StopFailure", &json!({"error": "unknown"})));
+    assert_eq!(timer(&a, Timer::Retry), None);
+    assert!(
+        r.failures().iter().any(|f| f.contains("after 3 retries")),
+        "{:?}",
+        r.failures()
+    );
+    // A completed turn resets the count.
+    r.after(SETTLE).feed(Input::Timer(Timer::Settle));
+    r.turn_completes("p9", 10.0);
+    r.feed(ev("UserPromptSubmit", &json!({"prompt": "x"})));
+    let a = r.feed(ev("StopFailure", &json!({"error": "server_error"})));
+    assert_eq!(timer(&a, Timer::Retry), Some(r.now + RETRY_DELAYS[0]));
+
+    // Other errors are logged only.
+    for e in [
+        "billing_error",
+        "max_output_tokens",
+        "invalid_request",
+        "model_not_found",
+        "something_new",
+    ] {
+        let mut r = Run::new();
+        r.feed(ev("UserPromptSubmit", &json!({"prompt": "x"})));
+        let a = r.feed(ev("StopFailure", &json!({"error": e})));
+        assert!(
+            logs(&a).contains(&format!("StopFailure {e}: logged only").as_str()),
+            "{a:?}"
+        );
+        assert_eq!(timer(&a, Timer::Retry), None);
+        assert!(!a.contains(&Action::Lock));
+    }
 }

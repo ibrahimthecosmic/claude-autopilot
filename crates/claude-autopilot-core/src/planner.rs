@@ -9,12 +9,14 @@
 //! "Planner (core, pure)".
 
 mod check;
+mod failures;
 mod limits;
 mod notices;
 mod typing;
 mod waits;
 
 pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
+pub use failures::{RETRY_DELAYS, retry_message};
 pub use limits::Cswap;
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
 pub use typing::{
@@ -87,6 +89,8 @@ pub enum Timer {
     Wall,
     /// Try the switch lock again.
     Lock,
+    /// Retry a turn that failed on a transient error.
+    Retry,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -189,6 +193,7 @@ pub struct Planner {
     context_step: Option<u64>,
     wait: Option<waits::Wait>,
     limits: limits::Limits,
+    retry: failures::Retry,
 }
 
 impl Default for Planner {
@@ -238,6 +243,7 @@ impl Planner {
             context_step: None,
             wait: None,
             limits: limits::Limits::default(),
+            retry: failures::Retry::default(),
         }
     }
 
@@ -323,6 +329,7 @@ impl Planner {
             Input::Cswap(cmd, result) => self.on_cswap(cmd, result, now, &mut out),
             Input::Locked(taken) => self.on_locked(taken, now, &mut out),
             Input::Timer(Timer::Lock) => self.on_lock_timer(&mut out),
+            Input::Timer(Timer::Retry) => self.on_retry_timer(now, &mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -499,6 +506,7 @@ impl Planner {
                     )));
                 }
                 self.limits_turn_ended(true, out);
+                self.turn_completed_retry();
                 if self.block_stop(*stop_hook_active, now, out) {
                     self.busy(now, "Stop blocked with a notice", out);
                 } else {
@@ -507,20 +515,7 @@ impl Planner {
             }
             HookKind::StopFailure { error } => {
                 self.limits_turn_ended(false, out);
-                if error == "rate_limit" {
-                    self.rate_limit_hit(out);
-                } else if error == "authentication_failed"
-                    && let Some(from) = self.limits.switched_from.take()
-                {
-                    self.fail(
-                        &format!(
-                            "authentication failed right after the switch to account {}; switching back to {from}",
-                            self.limits.account.map_or_else(|| "?".to_owned(), |n| n.to_string())
-                        ),
-                        out,
-                    );
-                    self.switch_back(from, now, out);
-                }
+                self.on_failure(error, now, out);
                 self.settle(now, "StopFailure", out);
             }
             HookKind::Notification { notification_type } if notification_type == "idle_prompt" => {
@@ -551,6 +546,9 @@ impl Planner {
                 let why = format!("{} ends the compaction", h.kind.name());
                 self.end_compaction(&why, now, out);
             }
+            HookKind::StopFailure { error } if error == "rate_limit" => {
+                self.rate_limit_while_compacting(now, out);
+            }
             HookKind::StopFailure { error } => {
                 self.fail_compaction(&format!("StopFailure {error}"), out);
             }
@@ -579,6 +577,7 @@ impl Planner {
         self.compaction = None;
         self.notices.clear();
         self.context_step = None;
+        self.retry = failures::Retry::default();
         if gone.is_empty() {
             "nothing pending to drop".into()
         } else {

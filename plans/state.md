@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T5: limit failure without a handoff, other failures (core).
+1. M4 T6: cswap children, the switch lock, e2e with a fake cswap (binary).
 
 ## Waiting on the user
 

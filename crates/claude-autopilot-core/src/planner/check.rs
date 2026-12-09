@@ -302,6 +302,8 @@ impl Planner {
         if wall >= until {
             self.limits.limit_wait = None;
             self.limits.rate_limited = false;
+            // Its figures predate the reset.
+            self.limits.counted = None;
             out.push(Action::Log("limit wait over".into()));
             None
         } else {

@@ -453,6 +453,7 @@ continue message, and on a limit failure):
   bound stops a wrong guess) is switched to if it is not
   current; a **limit wait** until available-at + `RESET_MARGIN` (state
   Waiting, the wall clock compared as for a wait timeout); then continue.
+  At its end the latest counted figures are dropped: they predate the reset.
   No computable available-at (all resets null, cswap failing and no
   snapshot) → failure notice, no action (I5).
 - **Continue** after an account check means what the compaction asked
