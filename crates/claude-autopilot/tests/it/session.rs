@@ -21,18 +21,29 @@ impl Session {
 
     /// [`Self::start`], with extra environment for the wrapper.
     pub fn start_with(name: &str, project_settings: Option<&str>, env: &[(&str, &str)]) -> Self {
+        Self::start_args(name, project_settings, &[], env)
+    }
+
+    /// [`Self::start_with`], with arguments for the wrapper.
+    pub fn start_args(
+        name: &str,
+        project_settings: Option<&str>,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
         let fake = fake_claude(name);
         if let Some(body) = project_settings {
             let dir = fake.parent().expect("test dir").join(".claude");
             std::fs::create_dir_all(&dir).expect("test dir");
             std::fs::write(dir.join("settings.json"), body).expect("test dir");
         }
-        let mut w = start_with(&fake, &[], 24, 80, env);
+        let mut w = start_with(&fake, args, 24, 80, env);
         let sock = w.sock();
         let args = w.printed("ARGS");
-        let path = args
+        let rest = args
             .strip_prefix("--settings ")
             .expect("the wrapper's settings come first");
+        let path = rest.split(' ').next().expect("a path");
         let settings =
             serde_json::from_str(&std::fs::read_to_string(path).expect("readable")).expect("JSON");
         Session {

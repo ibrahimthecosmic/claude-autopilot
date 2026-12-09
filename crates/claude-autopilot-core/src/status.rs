@@ -57,6 +57,9 @@ pub fn render(v: &Value) -> String {
     );
     let request = v.get("request").and_then(Value::as_str).unwrap_or("none");
     let _ = writeln!(out, "request {request}");
+    if let Some(p) = v.get("poweroff").and_then(Value::as_str) {
+        let _ = writeln!(out, "poweroff {p}");
+    }
     let _ = writeln!(out, "log {}", text(v.get("log")));
     out
 }

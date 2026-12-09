@@ -13,12 +13,14 @@ then a release whose README install steps work from a clean shell.
 ## Tasks
 - [x] T1 Spec: poweroff details settled (logind by `busctl`, deferred reply, own slot, keys stop the countdown, environment-only opt-in, D22); M5 acceptance tests named — done when `scripts/check-agent-docs` passes; touches specs, plans
 - [x] T2 Opt-in and configuration: `POWEROFF_DELAY`; `CLAUDE_AUTOPILOT_POWEROFF` from the environment only; `--allow-poweroff` removed from claude's arguments; "poweroff: allowed/not allowed" logged; the agent guide's poweroff sentence — done when `poweroff_opt_in_comes_from_the_environment_only`, `allow_poweroff_is_the_wrappers_own_argument` and the agent guide test pass; touches claude-autopilot-core (config, launch, notices), claude-autopilot (main, control)
-- [ ] T3 Planner: poweroff request with a reply that waits for logind, countdown, second check, `systemctl poweroff`, cancel, new conversation, status — done when the nine `crates/claude-autopilot-core/tests/it/poweroff.rs` tests pass; touches claude-autopilot-core (planner, protocol)
-- [ ] T4 Wrapper: `busctl` and `systemctl` children, the parked reply, fakes first on `PATH` in the harness (and a pitfalls entry: no test reaches the real ones) — done when `request_poweroff_reports_loginds_answer`, `poweroff_runs_systemctl_after_the_delay` and `request_poweroff_without_the_opt_in_exits_1` pass; touches claude-autopilot
+- [x] T3 Planner: poweroff request with a reply that waits for logind, countdown, second check, `systemctl poweroff`, cancel, new conversation, status — done when the nine `crates/claude-autopilot-core/tests/it/poweroff.rs` tests pass; touches claude-autopilot-core (planner, protocol)
+- [x] T4 Wrapper: `busctl` and `systemctl` children, the parked reply, fakes first on `PATH` in the harness (and a pitfalls entry: no test reaches the real ones) — done when `request_poweroff_reports_loginds_answer`, `poweroff_runs_systemctl_after_the_delay` and `request_poweroff_without_the_opt_in_exits_1` pass; touches claude-autopilot
 - [ ] T5 Release prep: version 0.2.0, README status and poweroff text, an install-check script (install.sh in `env -i` with a scratch HOME, from a tag) — done when install-check passes against v0.1.0; touches Cargo.toml, README.md, scripts
 - [ ] T6 Live: `scripts/live-check poweroff` (real logind, fake `systemctl`, short delay: reports logind's answer, the fake is called once) and `idle` (0% CPU over 60 s, RSS < 5 MB from `/proc`); B4: a live switch to an account pair not yet approved, only after the user approves the target account — done when both phases pass and B4 is answered; touches scripts
 
 ## Notes
+- T3 and T4 landed as one commit: the binary does not compile against the
+  planner's new actions without its half.
 - Release order at close: `scripts/check --all`, merge, then push and tag
   v0.2.0 only with the user's go-ahead; the release workflow builds the
   binary; `scripts/install-check v0.2.0` closes the exit gate.

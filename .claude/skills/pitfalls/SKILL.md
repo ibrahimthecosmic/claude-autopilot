@@ -102,7 +102,12 @@ the entry to a pointer.
   removes the session variables. A new directory or variable the wrapper
   reads gets isolated in the harness in the same commit.
 - Example: `crates/claude-autopilot/tests/it/harness.rs` `start_with`; a
-  first M2 run left five logs in the real state directory. Worst case:
+  first M2 run left five logs in the real state directory.
+- The same holds for the machine: `start_with` puts fake `busctl` and
+  `systemctl` first on `PATH` and points `CSWAP` at a missing file, so no
+  test asks logind, powers the machine off or switches the user's
+  account. A new external command the wrapper runs gets its fake there in
+  the same commit. Worst case:
   `CSWAP` (the harness points it at a missing path, or a test's fake):
   the real cswap is per user, so a test switching accounts would move
   every session of the user's.

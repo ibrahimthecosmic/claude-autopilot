@@ -68,6 +68,37 @@ pub fn fake_claude(name: &str) -> PathBuf {
     path
 }
 
+/// The fake `busctl`: prints `busctl.answer` in its directory (logind's
+/// `CanPowerOff`), `s "yes"` without one.
+const FAKE_BUSCTL: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/busctl.calls"
+if [ -f "$here/busctl.answer" ]; then cat "$here/busctl.answer"; else echo 's "yes"'; fi
+"#;
+
+/// The fake `systemctl`: records its arguments and exits 0.
+const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/systemctl.calls"
+"#;
+
+/// Writes the fake `busctl` and `systemctl` into `dir/bin`, which every
+/// wrapper a test starts has first on `PATH`: no test may reach logind or
+/// power the machine off.
+fn fake_system(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("temp dir is writable");
+    for (name, body) in [("busctl", FAKE_BUSCTL), ("systemctl", FAKE_SYSTEMCTL)] {
+        let path = bin.join(name);
+        std::fs::write(&path, body).expect("temp dir is writable");
+        let mut perm = std::fs::metadata(&path)
+            .expect("just written")
+            .permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        std::fs::set_permissions(&path, perm).expect("own file");
+    }
+    bin
+}
+
 /// A wrapper running on a test-controlled pty.
 pub struct Wrapped {
     pub master: OwnedFd,
@@ -108,6 +139,11 @@ pub fn start_with(
     )
     .expect("open slave");
     set_size(&master, rows, cols);
+    let bin = fake_system(&dir);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![bin];
+    paths.extend(std::env::split_paths(&path));
+    let path = std::env::join_paths(paths).expect("no ':' in the test dir");
     let child = Command::new(env!("CARGO_BIN_EXE_claude-autopilot"))
         .args(args)
         .env("CLAUDE_AUTOPILOT_CLAUDE", fake)
@@ -124,6 +160,9 @@ pub fn start_with(
         .env_remove("IDLE_GUARD")
         .env_remove("QUOTA_WARN_AT")
         .env_remove("RESET_MARGIN")
+        .env_remove("POWEROFF_DELAY")
+        .env_remove("CLAUDE_AUTOPILOT_POWEROFF")
+        .env("PATH", path)
         // cswap is per user: a test that ran the real one could switch the
         // user's own sessions to another account.
         .env("CSWAP", dir.join("no-cswap"))
