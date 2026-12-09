@@ -1,0 +1,68 @@
+# Builds and publishes the static Linux binary that install.sh downloads.
+# Runs only on a version tag (AGENTS.md "CI minutes"): one job, no matrix.
+# The gate is local: tag only a commit that passed `scripts/check --all`.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and publish (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      TARGET: x86_64-unknown-linux-musl
+      ASSET: claude-autopilot-linux-x86_64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      # musl rather than glibc: install.sh drops this binary onto arbitrary
+      # machines, and a static one runs on all of them, not only on distros
+      # at least as new as the runner.
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - run: rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+
+      - run: cargo build --locked --release --target "$TARGET" -p claude-autopilot
+
+      - name: Stage the binary under its release name
+        run: |
+          mkdir -p dist
+          cp "target/$TARGET/release/claude-autopilot" "dist/$ASSET"
+          ls -l dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Idempotent: re-running the workflow for a tag replaces its asset
+          # rather than failing on an existing release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/$ASSET" --clobber
+          else
+            gh release create "$TAG" "dist/$ASSET" --title "$TAG" --generate-notes
+          fi

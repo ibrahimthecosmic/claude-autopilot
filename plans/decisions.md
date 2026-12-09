@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D11**. Newest first. Grep, never read whole:
+**Max: D12**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,20 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D12 · 2026-12-09 · Public repository; installer and release pulled forward from M5
+
+**Decision.** The repository is public. `install.sh` (curl | sh, as cswap)
+and a tag-triggered release workflow publishing one static musl binary
+(`claude-autopilot-linux-x86_64`) land now, after M1, instead of in M5.
+Licence: `MIT OR Apache-2.0`, as `Cargo.toml` already declared.
+**Why.** The user wants it installable the way cswap is; the pass-through
+wrapper is safe to run (it acts on nothing yet). **Rejected.** Waiting for
+M5: the user asked now. `cswap`-style `upgrade` command: rerunning the
+installer updates, and the wrapper passes every argument to claude, so it
+has no subcommand namespace of its own before M2. **Source.** User,
+2026-12-09: "make the repo public. Add instruction in Readme.md on how to
+install it like what we did in ../cswap."
 
 ## D11 · 2026-12-09 · M1 probe results (Claude Code 2.1.340)
 

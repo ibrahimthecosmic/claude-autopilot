@@ -9,7 +9,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 - M1 (pass-through wrapper and probes) done and merged into main: `claude-autopilot` passes Claude Code through under a pty (live-checked); probe results in D11.
 - Next milestone: M2 (control socket, hooks, status line pass-through, planner skeleton, log), see `plans/roadmap.md`. Not opened yet.
 - Design: `specs/autopilot.md` (Accepted). Decisions D1–D11. Backlog: B1 (Ctrl-Z).
-- Repository on GitHub, private: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`.
+- Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12).
 
 ## In flight
 
@@ -21,4 +21,4 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Waiting on the user
 
-- Go-ahead to push main (runs CI once) and delete the remote `m1-passthrough` branch.
+- None.

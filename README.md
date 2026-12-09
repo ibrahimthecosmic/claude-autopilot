@@ -43,12 +43,21 @@ key you pressed, and logs every action before taking it.
 
 ## Install
 
-From source (release binaries arrive with M5):
+Linux (x86_64):
 
 ```sh
-git clone https://github.com/ibrahimthecosmic/claude-autopilot
-cd claude-autopilot
-cargo install --path crates/claude-autopilot --locked
+curl -fsSL https://raw.githubusercontent.com/ibrahimthecosmic/claude-autopilot/main/install.sh | sh
+```
+
+It drops a single binary at `~/.local/bin/claude-autopilot`, and takes
+`CLAUDE_AUTOPILOT_INSTALL_DIR` and `CLAUDE_AUTOPILOT_VERSION` (a tag such as
+`v0.1.0`) to override either. The build is statically linked against musl,
+so it has no glibc floor. Run the same line again to update.
+
+From source (Rust 1.96 or newer):
+
+```sh
+cargo install --git https://github.com/ibrahimthecosmic/claude-autopilot --locked claude-autopilot
 ```
 
 Then make `claude` mean the wrapper, in `~/.bashrc` or `~/.zshrc`:
@@ -150,3 +159,8 @@ roadmap, state and decisions.
 scripts/check          # fmt, clippy, tests of changed crates
 scripts/check --all    # the whole workspace, docs, cargo deny
 ```
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE),
+at your option.
