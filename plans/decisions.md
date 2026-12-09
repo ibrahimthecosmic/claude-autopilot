@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D24**. Newest first. Grep, never read whole:
+**Max: D25**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,42 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D25 · 2026-12-10 · An account policy file: ranks, exclusions, thresholds per account
+
+**Decision.** A per-user file, `~/.config/claude-autopilot/accounts`,
+names accounts by email with a mode (`ranked` in file order, `quota`, or
+`off`) and an optional threshold; a `default` line overrides
+`QUOTA_WARN_AT`. Running wrappers watch it with inotify. An invalid file
+is rejected whole: the last good policy stays, and with none at start the
+account check never switches. Ranked accounts come before quota-picked
+ones; after a compaction the wrapper typed, it switches back to a
+higher-ranked account that is at least 10 points under its threshold,
+running `cswap list` only when such an account's known available-at has
+passed. `claude-autopilot accounts` edits the file on a full-screen list
+drawn with the terminal code the wrapper already has. Spec:
+`specs/accounts.md`. **Why.** An excluded account must never be used,
+so a partly read file must not be applied: a dropped `off` line would
+make it usable. A file of its own can be written whole and atomically by
+the screen, with no hand-written config to merge. Slots change when
+cswap's accounts change; emails do not. inotify makes a change take
+effect overnight without a restart, and costs nothing while idle (I6).
+The switch-back waits for a compaction because switching mid-task costs
+the prompt cache (D4); the 10-point gap stops the wrapper switching to
+an account the next snapshot would exhaust again, a round trip that
+costs a compaction. **Rejected.** Keys in the main config (an email
+cannot be a key name, and the screen would have to keep a hand-written
+file's comments); slot numbers; reading the file only at start (a
+restart for each change) or only at account checks (a lowered threshold
+would not raise the notice that leads to a check); a timer at the higher
+account's reset (a switch needs a compaction first); one global
+threshold only (the user chose one per account); a TUI crate (a heavy
+dependency for one list). **Source.** User, 2026-12-10: "a way to
+off-limit accounts, also make an account top-priority … as soon as
+(1)'s limit reset we come back to it (ofcourse after compaction) … the
+threshold to be customizable … TUI"; then chose a full ordered list,
+thresholds per account with a global default, the built-in screen with
+no dependency, and accounts by email.
 
 ## D24 · 2026-12-10 · A session leader on the pty for Ctrl-Z; raw mode entered with a drain
 

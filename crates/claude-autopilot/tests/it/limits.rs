@@ -18,7 +18,7 @@ const FAKE_CSWAP: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 echo "$*" >> "$d/calls"
 case "$1" in
-status) printf '{"schemaVersion":1,"activeAccountNumber":%s}\n' "$(cat "$d/active")" ;;
+status) a=$(cat "$d/active"); printf '{"schemaVersion":1,"activeAccountNumber":%s,"email":"a%s@x"}\n' "$a" "$a" ;;
 list) [ -f "$d/list-fails" ] && exit 1; cat "$d/list.json" ;;
 switch) echo "$2" > "$d/active"; echo "Switched to $2" ;;
 esac
@@ -26,12 +26,12 @@ esac
 
 /// The fake cswap, its active account `active`, `cswap list` answering
 /// with `accounts`.
-struct Cswap {
+pub(crate) struct Cswap {
     dir: PathBuf,
 }
 
 impl Cswap {
-    fn new(name: &str, active: u64, accounts: &[Value]) -> Self {
+    pub(crate) fn new(name: &str, active: u64, accounts: &[Value]) -> Self {
         let dir = test_dir(&format!("{name}-cswap"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir is writable");
@@ -45,11 +45,11 @@ impl Cswap {
         Cswap { dir }
     }
 
-    fn bin(&self) -> String {
+    pub(crate) fn bin(&self) -> String {
         self.dir.join("cswap").display().to_string()
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -65,7 +65,7 @@ impl Cswap {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -79,14 +79,15 @@ fn iso(t: i64) -> String {
     claude_autopilot_core::utc::timestamp(t, 0).replace(".000Z", "Z")
 }
 
-fn account(n: u64, five: f64, resets: i64) -> Value {
-    json!({"number": n, "email": "x", "active": false, "usageStatus": "ok",
+/// A `cswap list` account; its email is `a<n>@x`, as the fake's `status` gives.
+pub(crate) fn account(n: u64, five: f64, resets: i64) -> Value {
+    json!({"number": n, "email": format!("a{n}@x"), "active": false, "usageStatus": "ok",
            "usage": {"fiveHour": {"pct": five, "resetsAt": iso(resets)},
                      "sevenDay": {"pct": 10.0, "resetsAt": null}}})
 }
 
 /// A session whose wrapper runs `cswap`, Idle after its first turn.
-fn session(name: &str, cswap: &Cswap, extra: &[(&str, &str)]) -> Session {
+pub(crate) fn session(name: &str, cswap: &Cswap, extra: &[(&str, &str)]) -> Session {
     let bin = cswap.bin();
     let mut env: Vec<(&str, &str)> = ENV.to_vec();
     env.push(("CSWAP", &bin));
@@ -96,7 +97,7 @@ fn session(name: &str, cswap: &Cswap, extra: &[(&str, &str)]) -> Session {
 
 /// Runs the wrapper's status line with a snapshot of the 5-hour window at
 /// `five` under `prompt`, and waits until the wrapper has it.
-fn snapshot(s: &mut Session, prompt: &str, five: f64, resets: i64) {
+pub(crate) fn snapshot(s: &mut Session, prompt: &str, five: f64, resets: i64) {
     let cmd = s.settings["statusLine"]["command"]
         .as_str()
         .expect("the wrapper's status line")
@@ -117,7 +118,7 @@ fn snapshot(s: &mut Session, prompt: &str, five: f64, resets: i64) {
 }
 
 /// Waits until the fake cswap has been called with `args`.
-fn wait_call(c: &Cswap, s: &Session, args: &str) {
+pub(crate) fn wait_call(c: &Cswap, s: &Session, args: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !c.calls().iter().any(|l| l == args) {
         assert!(

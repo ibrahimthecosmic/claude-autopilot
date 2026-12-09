@@ -110,8 +110,9 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ leader ─ claude (real bina
   `claude` on `PATH` whose canonical path is not this executable. The
   session gets `CLAUDE_AUTOPILOT_CLAUDE` (the resolved path) and the nesting
   marker `CLAUDE_AUTOPILOT_ACTIVE=1`.
-- **Client subcommands**: a first argument `hook`, `statusline`, `status`
-  or `request` runs that subcommand of this binary and never a session,
+- **Client subcommands**: a first argument `hook`, `statusline`, `status`,
+  `request` or `accounts` (`specs/accounts.md` "The accounts screen")
+  runs that subcommand of this binary and never a session,
   whatever the terminal or the nesting marker (hooks run inside the
   session). The one exception is `CLAUDE_AUTOPILOT=off`, which always means
   plain claude. So with the alias, `claude status` is the wrapper's
@@ -396,11 +397,12 @@ on compaction.
   tokens (<P>% of the window), past the handoff threshold (<T>k). Stop
   starting new work; finish or park the current step, write the handoff,
   then run claude-autopilot request compact --file <instructions>.`
-- **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` in a counted
-  snapshot. Keyed by (account, window, `resets_at` rounded to the minute):
+- **Quota**: `five_hour` or `seven_day` ≥ the current account's
+  threshold (`QUOTA_WARN_AT` unless the account policy sets another:
+  `specs/accounts.md` "The policy file") in a counted snapshot. Keyed by (account, window, `resets_at` rounded to the minute):
   a new key raises it again. A switch of account clears it. Text: `Autopilot: this account's <5-hour |
   7-day> usage is at <P>% (resets <YYYY-MM-DD HH:MM> UTC), past the
-  warning threshold (<W>%). Stop starting new work; finish or park the
+  warning threshold (<W>%, the account's threshold). Stop starting new work; finish or park the
   current step, write the handoff, then run claude-autopilot request
   compact --file <instructions>; the wrapper switches accounts after the
   compaction.` (an unknown reset: `resets at an unknown time`).
@@ -469,20 +471,25 @@ new account's figures.
 **Account check** (after every compaction the wrapper typed, before the
 continue message, and on a limit failure):
 
-- The current account is **exhausted** when either window is ≥
-  `QUOTA_WARN_AT` in its latest counted snapshot, or a `rate_limit` failure
+- The current account is **exhausted** when either window is ≥ its
+  threshold (`specs/accounts.md`) in its latest counted snapshot, or a `rate_limit` failure
   happened on it since the last reset (cleared by the end of a limit wait
   for it or a completed turn on it: a limit outside the two windows leaves
   the snapshot's figures low, so they cannot clear it).
 - While an account check runs (cswap children, the lock awaited) nothing
   is typed; requests are answered as usual and their flow waits for it.
-- Not exhausted → nothing.
+- Not exhausted → nothing, unless the account policy says to move: the
+  current account is `off`, or a switch-back is due (`specs/accounts.md`
+  "The account choice", which also decides while the policy is broken).
 - Exhausted → take the lock, read the current account, `cswap list`.
-  **Available** accounts: not the current one, `usageStatus` `ok`, every
-  window < `QUOTA_WARN_AT`. Pick the lowest maximum window percentage
-  (ties: lowest slot); `cswap switch N`; release the lock; continue.
-- None available → the account with the earliest **available-at** (the
-  latest `resetsAt` among its windows ≥ `QUOTA_WARN_AT`; the current
+  Switch to the first **eligible** account in the policy's order
+  (`specs/accounts.md` "The account choice"; with no policy: not the
+  current one, `usageStatus` `ok`, every window < `QUOTA_WARN_AT`, the
+  lowest maximum window percentage first, ties: lowest slot); `cswap
+  switch N`; release the lock; continue.
+- None eligible → among the accounts that are not `off`, the account
+  with the earliest **available-at** (the latest `resetsAt` among its
+  windows ≥ its threshold; the current
   account counts, with its snapshot's figures, and when only a
   `rate_limit` failure made it exhausted, its earliest reset: the cycle
   bound stops a wrong guess) is switched to if it is not
@@ -639,7 +646,7 @@ and `CLAUDE_AUTOPILOT_CLAUDE`).
 | --- | ------- | ------- |
 | `HANDOFF_AT` | `.claude/aw/config` if present, else `350k` | context notice threshold: tokens or a percent of `CONTEXT_WINDOW`; clamped to 85% of the session's window |
 | `CONTEXT_WINDOW` | aw config, else `1000000` | window size for percentages |
-| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted |
+| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted; the base default, which the account policy file can override per account or for all (`specs/accounts.md` "The policy file") |
 | `RESET_MARGIN` | `5m` | wait past a reset before continuing |
 | `IDLE_GUARD` | `30s` | no typing within this long after a user key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn before powering off |
@@ -691,8 +698,9 @@ and `CLAUDE_AUTOPILOT_CLAUDE`).
 ## Interactions
 
 - cswap: `cswap list --json` (schemaVersion 1: `accounts[].number`,
-  `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
-  `cswap status --json --offline`, `cswap switch <n>`, which takes effect on
+  `email`, `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
+  `cswap status --json --offline` (`activeAccountNumber`, `email`: probed
+  with cswap 0.3.2, 2026-12-10), `cswap switch <n>`, which takes effect on
   the next message without a restart, behind the account-move dialog for
   a pair not yet approved ("Limits"; probed live with Claude Code 2.1.340
   in M4).

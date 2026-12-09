@@ -2,12 +2,16 @@
 //!
 //! Spec: specs/autopilot.md "Real binary and pass-through".
 
+mod accounts;
+mod accounts_screen;
 mod client;
+mod config_file;
 mod control;
 mod cswap;
 mod leader;
 mod locate;
 mod log;
+mod policy_file;
 mod pty;
 mod relay;
 mod request;

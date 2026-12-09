@@ -1,15 +1,17 @@
-//! The account check: after a compaction the wrapper typed, or a limit failure, switch to an account with quota left or wait for the earliest reset.
+//! The account check: after a compaction the wrapper typed, or a limit failure, switch to an account with quota left, wait for the earliest reset, move off an `off` account or switch back up the ranks.
 //!
 //! The check and a limit wait only hold typing back: what follows (the
 //! continue message, a wake, the `/compact` of a limit failure) is queued
 //! as usual and typed once neither holds.
-//! Spec: specs/autopilot.md "Limits" ("Account check").
+//! Spec: specs/autopilot.md "Limits" ("Account check"); specs/accounts.md
+//! "The account choice".
 
 use std::time::Duration;
 
 use super::limits::Cswap;
 use super::{Action, Planner, Timer};
 use crate::cswap::{self, Choice, Current};
+use crate::policy::Mode;
 
 /// How often a held switch lock is tried again.
 pub const LOCK_RETRY: Duration = Duration::from_secs(1);
@@ -35,10 +37,29 @@ enum Step {
     Switch { to: u64, until: Option<i64> },
 }
 
+/// Why an account check runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The current account is exhausted.
+    Exhausted,
+    /// The current account is `off`.
+    Off,
+    /// A higher-ranked account may have reset.
+    Back,
+}
+
+/// What the check decided on `cswap list`.
+enum Next {
+    Switch(u64, Option<i64>),
+    Wait(i64),
+    End(Option<String>),
+}
+
 /// A running account check.
 #[derive(Debug, Clone)]
 pub(super) struct Check {
     step: Step,
+    purpose: Purpose,
     /// Switch straight to this account (switching back after an
     /// authentication failure); no status or list.
     forced: Option<u64>,
@@ -48,7 +69,7 @@ pub(super) struct Check {
 impl Planner {
     /// Whether the account check or a limit wait holds typing back.
     pub(super) fn limits_hold(&self) -> bool {
-        self.limits.check.is_some() || self.limits.limit_wait.is_some()
+        self.limits.check.is_some() || self.limits.limit_wait.is_some() || self.limits.back_probe
     }
 
     /// Starts the account check (spec "Account check"); `why` for the log.
@@ -62,8 +83,35 @@ impl Planner {
             )));
             return;
         }
-        if !self.exhausted() {
-            out.push(Action::Log(format!("account check ({why}): not exhausted")));
+        let exhausted = self.exhausted();
+        if self.rules().is_none() {
+            if exhausted {
+                self.fail(
+                    "the account is exhausted, but the account policy file was rejected and no valid one was read; no account switch",
+                    out,
+                );
+            } else {
+                out.push(Action::Log(format!(
+                    "account check ({why}): not exhausted (account policy broken)"
+                )));
+            }
+            return;
+        }
+        if !exhausted {
+            if self.current_mode() == Mode::Off {
+                out.push(Action::Log(format!(
+                    "account check ({why}): the current account is off limits"
+                )));
+                self.begin(None, Purpose::Off, now, out);
+            } else if self.switch_back_possible() {
+                out.push(Action::Log(format!(
+                    "account check ({why}): not exhausted; is a switch-back due?"
+                )));
+                self.limits.back_probe = true;
+                out.push(Action::SetTimer(Timer::Wall, now));
+            } else {
+                out.push(Action::Log(format!("account check ({why}): not exhausted")));
+            }
             return;
         }
         self.limits.cycles += 1;
@@ -80,7 +128,24 @@ impl Planner {
             "account check ({why}): exhausted, cycle {}",
             self.limits.cycles
         )));
-        self.begin(None, now, out);
+        self.begin(None, Purpose::Exhausted, now, out);
+    }
+
+    /// The wall clock asked for by a switch-back question: list when due.
+    pub(super) fn switch_back_wall(&mut self, wall: i64, now: Duration, out: &mut Vec<Action>) {
+        if !std::mem::take(&mut self.limits.back_probe) || self.limits.check.is_some() {
+            return;
+        }
+        if self.switch_back_due(wall) {
+            out.push(Action::Log(
+                "switch-back due: a higher-ranked account may have reset".into(),
+            ));
+            self.begin(None, Purpose::Back, now, out);
+        } else {
+            out.push(Action::Log(
+                "switch-back not due: no higher-ranked account has reset".into(),
+            ));
+        }
     }
 
     /// Switches back to `to` after an authentication failure.
@@ -88,12 +153,19 @@ impl Planner {
         if self.limits.check.is_some() {
             return;
         }
-        self.begin(Some(to), now, out);
+        self.begin(Some(to), Purpose::Exhausted, now, out);
     }
 
-    fn begin(&mut self, forced: Option<u64>, now: Duration, out: &mut Vec<Action>) {
+    fn begin(
+        &mut self,
+        forced: Option<u64>,
+        purpose: Purpose,
+        now: Duration,
+        out: &mut Vec<Action>,
+    ) {
         self.limits.check = Some(Check {
             step: Step::Locking,
+            purpose,
             forced,
             give_up_at: now + LOCK_WAIT,
         });
@@ -168,15 +240,25 @@ impl Planner {
         match (step, cmd) {
             (Step::Status, Cswap::Status) => {
                 match result.and_then(|t| cswap::read_status(&t)) {
-                    Ok(n) => {
+                    Ok(st) => {
+                        let n = st.number;
                         let before = self.limits.account;
-                        self.see_account(n, out);
-                        if before.is_some_and(|b| b != n) {
-                            // What was exhausted was the old account.
-                            self.end_check(None, out);
+                        self.see_account(n, st.email, out);
+                        let changed = before.is_some_and(|b| b != n);
+                        let purpose = self.limits.check.as_ref().map(|c| c.purpose);
+                        let list = if self.current_mode() == Mode::Off {
+                            self.set_purpose(Purpose::Off);
+                            true
                         } else {
+                            // After someone else's switch, what needed the
+                            // check was the old account.
+                            !changed && purpose != Some(Purpose::Off)
+                        };
+                        if list {
                             self.set_step(Step::List);
                             out.push(Action::Cswap(Cswap::List));
+                        } else {
+                            self.end_check(None, out);
                         }
                     }
                     Err(why) => self.end_check(Some(&format!("cswap status failed: {why}")), out),
@@ -196,6 +278,12 @@ impl Planner {
             (Step::Switch { to, until }, Cswap::Switch(n)) if n == to => match result {
                 Ok(_) => {
                     let from = self.limits.account;
+                    // The account left: when it frees up, for a later switch-back.
+                    if let (Some(email), Some(w)) = (self.limits.email.clone(), self.limits.counted)
+                    {
+                        let at = cswap::available_at_at(&w, self.current_warn());
+                        self.know(&email, at);
+                    }
                     out.push(Action::Log(format!(
                         "switched from account {} to {to}",
                         from.map_or_else(|| "?".to_owned(), |f| f.to_string())
@@ -222,35 +310,93 @@ impl Planner {
         }
     }
 
+    fn set_purpose(&mut self, purpose: Purpose) {
+        if let Some(c) = &mut self.limits.check {
+            c.purpose = purpose;
+        }
+    }
+
     /// The account choice on `cswap list`.
     fn decide(&mut self, list: &cswap::List, now: Duration, out: &mut Vec<Action>) {
         let Some(number) = self.limits.account else {
             self.end_check(Some("the current account is unknown"), out);
             return;
         };
-        let current = Current {
-            number,
-            snapshot: self.limits.counted,
-            rate_limited: self.limits.rate_limited,
-        };
+        let purpose = self
+            .limits
+            .check
+            .as_ref()
+            .map_or(Purpose::Exhausted, |c| c.purpose);
         let margin = i64::try_from(self.config.reset_margin.as_secs()).unwrap_or(i64::MAX);
-        match cswap::choose(list, &current, f64::from(self.config.quota_warn_at), margin) {
-            Choice::Switch(to) => self.run_switch(to, None, now, out),
-            Choice::Wait {
-                switch: Some(to),
-                until,
-            } => self.run_switch(to, Some(until), now, out),
-            Choice::Wait {
-                switch: None,
-                until,
-            } => {
+        let (known, next) = {
+            let Some(rules) = self.rules() else {
+                self.end_check(
+                    Some("the account policy file was rejected and no valid one was read"),
+                    out,
+                );
+                return;
+            };
+            let current = Current {
+                number,
+                email: self.limits.email.as_deref(),
+                snapshot: self.limits.counted,
+                rate_limited: self.limits.rate_limited,
+            };
+            let known = cswap::known_available_at(list, &rules);
+            let next = match purpose {
+                Purpose::Exhausted => match cswap::choose(list, &current, &rules, margin) {
+                    Choice::Switch(to) => Next::Switch(to, None),
+                    Choice::Wait {
+                        switch: Some(to),
+                        until,
+                    } => Next::Switch(to, Some(until)),
+                    Choice::Wait {
+                        switch: None,
+                        until,
+                    } => Next::Wait(until),
+                    Choice::Nothing => Next::End(Some(
+                        "no account has quota left and no reset time is known".into(),
+                    )),
+                },
+                Purpose::Off => match cswap::choose(list, &current, &rules, margin) {
+                    Choice::Switch(to) => Next::Switch(to, None),
+                    // Not exhausted: the session can keep working here.
+                    Choice::Wait { .. } | Choice::Nothing => Next::End(Some(
+                        "the current account is off limits and no other account is available; staying on it"
+                            .into(),
+                    )),
+                },
+                Purpose::Back => match cswap::switch_back(list, &current, &rules) {
+                    Some(to) => Next::Switch(to, None),
+                    None => Next::End(None),
+                },
+            };
+            (known, next)
+        };
+        for (email, at) in known {
+            self.know(&email, at);
+        }
+        match next {
+            Next::Switch(to, until) => {
+                if purpose == Purpose::Back {
+                    out.push(Action::Log(format!(
+                        "switching back up the ranks to account {to}"
+                    )));
+                }
+                self.run_switch(to, until, now, out);
+            }
+            Next::Wait(until) => {
                 self.start_limit_wait(until, now, out);
                 self.end_check(None, out);
             }
-            Choice::Nothing => self.end_check(
-                Some("no account has quota left and no reset time is known"),
-                out,
-            ),
+            Next::End(failure) => {
+                if failure.is_none() {
+                    out.push(Action::Log(
+                        "switch-back: no higher-ranked account is ready; staying".into(),
+                    ));
+                }
+                self.end_check(failure.as_deref(), out);
+            }
         }
     }
 

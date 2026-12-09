@@ -125,6 +125,27 @@ is missing. After it, the countdown (`POWEROFF_DELAY`) starts each time
 the session goes idle with nothing pending; any turn or key stops it
 until the next idle. `claude-autopilot request cancel` drops it.
 
+**Accounts.** By default every cswap account is alike: at the limit the
+wrapper moves to the one with the most quota left. To keep an account off
+limits, set an order, or give an account its own threshold, run
+
+```sh
+claude-autopilot accounts          # or: claude accounts
+```
+
+a full-screen list of your cswap accounts with their usage: ↑/↓ select,
+`K`/`J` (or Shift-↑/↓) reorder, `p` rank or unrank, `x` exclude or
+include, `t` this account's threshold, `T` the default threshold, `s`
+save, `q` quit. Ranked accounts are used first, in order; after a
+compaction the wrapper moves back up to a higher-ranked account once it
+has reset. An excluded account is never switched to. Running sessions
+pick up a save at their next account check, without a restart.
+`claude-autopilot accounts --list` prints the same as text. The file it
+writes, `~/.config/claude-autopilot/accounts`, can be edited by hand
+(format: [specs/accounts.md](specs/accounts.md#the-policy-file)); a file
+with a mistake is rejected whole and running sessions keep the last valid
+one.
+
 ## Configuration
 
 Environment variables, or `KEY=value` lines in
@@ -134,7 +155,7 @@ Environment variables, or `KEY=value` lines in
 | --- | ------- | - |
 | `HANDOFF_AT` | `350k` (or the project's `.claude/aw/config`) | context size that triggers the handoff notice; tokens or a percent of `CONTEXT_WINDOW` |
 | `CONTEXT_WINDOW` | `1000000` | |
-| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and the switch |
+| `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and the switch; `claude-autopilot accounts` can set one per account |
 | `RESET_MARGIN` | `5m` | wait this long past a reset |
 | `IDLE_GUARD` | `30s` | never type within this long after your last key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn |

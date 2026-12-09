@@ -48,6 +48,26 @@ pub fn render(v: &Value) -> String {
             .map_or_else(|| "unknown".to_owned(), |s| utc::timestamp(s, 0));
         let _ = writeln!(out, "{label} window {pct}, resets {reset}");
     }
+    if let Some(p) = v.get("policy").filter(|p| p.is_object()) {
+        let cur = &p["current"];
+        let rank = cur
+            .get("rank")
+            .and_then(Value::as_u64)
+            .map_or_else(String::new, |r| format!(" rank {r}"));
+        let _ = writeln!(
+            out,
+            "account {} {}  mode {}{rank}  threshold {}%",
+            text(v.get("account")),
+            text(cur.get("email")),
+            text(cur.get("mode")),
+            text(cur.get("threshold"))
+        );
+        let rejected = p
+            .get("rejected")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, |r| format!(" (file rejected: {r})"));
+        let _ = writeln!(out, "account policy {}{rejected}", text(p.get("state")));
+    }
     let _ = writeln!(
         out,
         "claude {}  background tasks {}  crons {}",

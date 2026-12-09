@@ -1,19 +1,27 @@
 //! Limits: the quota notice, the account check, switches, limit waits and failures.
 
-use claude_autopilot_core::cswap::{Choice, Current, List, Usage, choose, read_list, read_status};
+use claude_autopilot_core::cswap::{
+    Choice, Current, List, Rules, Status, Usage, choose, known_available_at, read_list,
+    read_status, switch_back, switch_back_due,
+};
+use claude_autopilot_core::policy::Policy;
 use serde_json::{Value, json};
 
-const WARN: f64 = 90.0;
+const WARN: Rules<'static> = Rules {
+    policy: None,
+    base_warn: 90,
+};
 const MARGIN: i64 = 300;
 /// 2026-12-12T20:40:00Z, and a day later.
-const SOON: i64 = 1_797_108_000;
-const LATER: i64 = SOON + 86_400;
+pub(crate) const SOON: i64 = 1_797_108_000;
+pub(crate) const LATER: i64 = SOON + 86_400;
 
 fn iso(t: i64) -> String {
     claude_autopilot_core::utc::timestamp(t, 0).replace(".000Z", "Z")
 }
 
-/// A `cswap list --json` account: slot, `usageStatus`, (5h pct, reset), (7d pct, reset).
+/// A `cswap list --json` account: slot, `usageStatus`, (5h pct, reset), (7d pct, reset);
+/// its email is `a<slot>@x`.
 pub(crate) fn acct(
     n: u64,
     status: &str,
@@ -21,18 +29,19 @@ pub(crate) fn acct(
     seven: (f64, Option<i64>),
 ) -> Value {
     let w = |(p, r): (f64, Option<i64>)| json!({"label": "x", "pct": p, "resetsAt": r.map(iso)});
-    json!({"number": n, "email": "x", "active": false, "usageStatus": status,
+    json!({"number": n, "email": format!("a{n}@x"), "active": false, "usageStatus": status,
            "usage": {"fiveHour": w(five), "sevenDay": w(seven)}})
 }
 
-fn list(active: u64, accounts: &[Value]) -> List {
+pub(crate) fn list(active: u64, accounts: &[Value]) -> List {
     let text = json!({"schemaVersion": 1, "activeAccountNumber": active, "accounts": accounts});
     read_list(&text.to_string()).expect("test list reads")
 }
 
-fn current(n: u64) -> Current {
+fn current(n: u64) -> Current<'static> {
     Current {
         number: n,
+        email: None,
         snapshot: None,
         rate_limited: false,
     }
@@ -42,7 +51,17 @@ fn current(n: u64) -> Current {
 fn cswap_output_is_read_and_bad_output_is_a_failure() {
     assert_eq!(
         read_status(r#"{"schemaVersion":1,"activeAccountNumber":4,"managed":true}"#),
-        Ok(4)
+        Ok(Status {
+            number: 4,
+            email: None
+        })
+    );
+    assert_eq!(
+        read_status(r#"{"schemaVersion":1,"activeAccountNumber":2,"email":"b@x"}"#),
+        Ok(Status {
+            number: 2,
+            email: Some("b@x".into())
+        })
     );
     let l = list(
         4,
@@ -105,10 +124,10 @@ fn the_available_account_with_the_lowest_window_is_chosen() {
             acct(4, "ok", (0.0, None), (0.0, None)),                // the current one
         ],
     );
-    assert_eq!(choose(&l, &current(4), WARN, MARGIN), Choice::Switch(2));
+    assert_eq!(choose(&l, &current(4), &WARN, MARGIN), Choice::Switch(2));
     // A window at exactly the threshold is not below it.
     let l = list(4, &[acct(1, "ok", (90.0, Some(SOON)), (0.0, None))]);
-    assert_ne!(choose(&l, &current(4), WARN, MARGIN), Choice::Switch(1));
+    assert_ne!(choose(&l, &current(4), &WARN, MARGIN), Choice::Switch(1));
 }
 
 #[test]
@@ -124,7 +143,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
         ],
     );
     assert_eq!(
-        choose(&l, &current(4), WARN, MARGIN),
+        choose(&l, &current(4), &WARN, MARGIN),
         Choice::Wait {
             switch: Some(2),
             until: SOON + 60 + MARGIN
@@ -133,6 +152,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
     // The current account, from its snapshot, resets first: no switch.
     let cur = Current {
         number: 4,
+        email: None,
         snapshot: Some([
             Usage {
                 pct: Some(97.0),
@@ -146,7 +166,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
         rate_limited: false,
     };
     assert_eq!(
-        choose(&l, &cur, WARN, MARGIN),
+        choose(&l, &cur, &WARN, MARGIN),
         Choice::Wait {
             switch: None,
             until: SOON + MARGIN
@@ -161,7 +181,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
         ],
     );
     assert_eq!(
-        choose(&l2, &current(4), WARN, MARGIN),
+        choose(&l2, &current(4), &WARN, MARGIN),
         Choice::Wait {
             switch: None,
             until: SOON + MARGIN
@@ -174,7 +194,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
         ..current(4)
     };
     assert_eq!(
-        choose(&l3, &limited, WARN, MARGIN),
+        choose(&l3, &limited, &WARN, MARGIN),
         Choice::Wait {
             switch: None,
             until: SOON + MARGIN
@@ -189,7 +209,7 @@ fn no_account_available_waits_for_the_earliest_reset_plus_margin() {
         ],
     );
     assert_eq!(
-        choose(&l4, &current(4), WARN, MARGIN),
+        choose(&l4, &current(4), &WARN, MARGIN),
         Choice::Wait {
             switch: None,
             until: LATER + MARGIN
@@ -207,10 +227,10 @@ fn no_computable_reset_is_a_failure_and_no_action() {
             acct(4, "ok", (99.0, None), (0.0, None)),
         ],
     );
-    assert_eq!(choose(&l, &current(4), WARN, MARGIN), Choice::Nothing);
+    assert_eq!(choose(&l, &current(4), &WARN, MARGIN), Choice::Nothing);
     // The current account missing from the list, others stale.
     let l = list(4, &[acct(1, "stale", (95.0, Some(SOON)), (0.0, None))]);
-    assert_eq!(choose(&l, &current(4), WARN, MARGIN), Choice::Nothing);
+    assert_eq!(choose(&l, &current(4), &WARN, MARGIN), Choice::Nothing);
 }
 
 // The planner's side: the current account, counted snapshots, the quota
@@ -225,7 +245,7 @@ use claude_autopilot_core::snapshot::Snapshot;
 
 use crate::support::{compact, ev, idle, logs, printed, request};
 
-const T: Duration = Duration::from_secs(200);
+pub(crate) const T: Duration = Duration::from_secs(200);
 
 /// A snapshot of session `s`: prompt id, 5-hour and 7-day percentages.
 pub(crate) fn usage(
@@ -248,7 +268,7 @@ fn status_result(p: &mut Planner, n: u64) -> Vec<claude_autopilot_core::planner:
 }
 
 /// The additional context a `UserPromptSubmit` at `now` gets, if any.
-fn notice(p: &mut Planner, now: Duration) -> Option<String> {
+pub(crate) fn notice(p: &mut Planner, now: Duration) -> Option<String> {
     let a = p.on_event(ev("UserPromptSubmit", &json!({"prompt": "go"})), now);
     printed(&a).map(|out| {
         let v: Value = serde_json::from_str(&out).expect("JSON");
@@ -259,7 +279,7 @@ fn notice(p: &mut Planner, now: Duration) -> Option<String> {
     })
 }
 
-fn account_planner(n: u64) -> Planner {
+pub(crate) fn account_planner(n: u64) -> Planner {
     let mut p = idle();
     assert_eq!(
         p.start().last(),
@@ -395,7 +415,7 @@ impl Run {
         Run::on(p)
     }
 
-    fn on(p: Planner) -> Self {
+    pub(crate) fn on(p: Planner) -> Self {
         Run {
             p,
             now: T,
@@ -417,7 +437,7 @@ impl Run {
         self
     }
 
-    fn typed(&self) -> String {
+    pub(crate) fn typed(&self) -> String {
         String::from_utf8(self.typed.clone()).expect("text")
     }
 
@@ -465,7 +485,7 @@ impl Run {
 
     /// Like `turn_fails`, but the turn completes, its status line showing
     /// the 5-hour window at `five` (under `prompt`, before and after `Stop`).
-    fn turn_completes(&mut self, prompt: &str, five: f64) {
+    pub(crate) fn turn_completes(&mut self, prompt: &str, five: f64) {
         self.feed(ev(
             "UserPromptSubmit",
             &json!({"prompt": continue_message(None)}),
@@ -481,7 +501,8 @@ impl Run {
     }
 
     pub(crate) fn status(&mut self, n: u64) -> Vec<Action> {
-        let out = json!({"schemaVersion": 1, "activeAccountNumber": n}).to_string();
+        let out = json!({"schemaVersion": 1, "activeAccountNumber": n, "email": format!("a{n}@x")})
+            .to_string();
         self.cswap(Cswap::Status, Ok(out))
     }
 
@@ -495,7 +516,7 @@ impl Run {
     }
 }
 
-fn has(a: &[Action], want: &Action) -> bool {
+pub(crate) fn has(a: &[Action], want: &Action) -> bool {
     a.contains(want)
 }
 
@@ -930,4 +951,219 @@ fn transient_failure_retries_after_1_5_15_min_then_stops() {
         assert_eq!(timer(&a, Timer::Retry), None);
         assert!(!a.contains(&Action::Lock));
     }
+}
+
+fn policy(text: &str) -> Policy {
+    Policy::read(text.as_bytes()).expect("test policy reads")
+}
+
+fn rules(p: &Policy) -> Rules<'_> {
+    Rules {
+        policy: Some(p),
+        base_warn: 90,
+    }
+}
+
+fn on(n: u64) -> Current<'static> {
+    let email: &'static str = Box::leak(format!("a{n}@x").into_boxed_str());
+    Current {
+        email: Some(email),
+        ..current(n)
+    }
+}
+
+#[test]
+fn no_policy_chooses_as_before() {
+    // An empty policy file and no policy file choose alike: quota left.
+    let empty = Policy::default();
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (10.0, Some(SOON)), (60.0, Some(LATER))),
+            acct(2, "ok", (50.0, Some(SOON)), (20.0, Some(LATER))),
+            acct(4, "ok", (95.0, Some(SOON)), (0.0, None)),
+        ],
+    );
+    assert_eq!(choose(&l, &on(4), &WARN, MARGIN), Choice::Switch(2));
+    assert_eq!(
+        choose(&l, &on(4), &rules(&empty), MARGIN),
+        Choice::Switch(2)
+    );
+    // No policy: never a switch-back.
+    assert!(!switch_back_due(&WARN, Some("a4@x"), &[], |_| None, SOON));
+    assert_eq!(switch_back(&l, &on(4), &WARN), None);
+}
+
+#[test]
+fn an_off_account_is_never_chosen() {
+    let p = policy("a2@x off\n");
+    // 2 has the most quota left but is off.
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (40.0, Some(SOON)), (60.0, Some(LATER))),
+            acct(2, "ok", (0.0, Some(SOON)), (0.0, Some(LATER))),
+            acct(4, "ok", (95.0, Some(SOON)), (0.0, None)),
+        ],
+    );
+    assert_eq!(choose(&l, &on(4), &rules(&p), MARGIN), Choice::Switch(1));
+    // Not by a limit wait either: 2 resets first but is off.
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (95.0, Some(LATER)), (0.0, None)),
+            acct(2, "ok", (95.0, Some(SOON)), (0.0, None)),
+            acct(4, "ok", (95.0, Some(LATER + 60)), (0.0, None)),
+        ],
+    );
+    assert_eq!(
+        choose(&l, &on(4), &rules(&p), MARGIN),
+        Choice::Wait {
+            switch: Some(1),
+            until: LATER + MARGIN
+        }
+    );
+    // An off current account is not waited for: the wait moves away.
+    let p_cur = policy("a4@x off\n");
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (95.0, Some(LATER)), (0.0, None)),
+            acct(4, "ok", (95.0, Some(SOON)), (0.0, None)),
+        ],
+    );
+    assert_eq!(
+        choose(&l, &on(4), &rules(&p_cur), MARGIN),
+        Choice::Wait {
+            switch: Some(1),
+            until: LATER + MARGIN
+        }
+    );
+    // Every other account off: nothing to switch to or wait for.
+    let all_off = policy("a1@x off\na4@x off\n");
+    assert_eq!(
+        choose(&l, &on(4), &rules(&all_off), MARGIN),
+        Choice::Nothing
+    );
+    // With a policy, an account without an email is never eligible.
+    let mut no_email = acct(3, "ok", (0.0, None), (0.0, None));
+    no_email.as_object_mut().expect("object").remove("email");
+    let l = list(
+        4,
+        &[no_email, acct(4, "ok", (95.0, Some(SOON)), (0.0, None))],
+    );
+    assert_eq!(
+        choose(&l, &on(4), &rules(&p), MARGIN),
+        Choice::Wait {
+            switch: None,
+            until: SOON + MARGIN
+        }
+    );
+    assert_eq!(
+        choose(&l, &on(4), &WARN, MARGIN),
+        Choice::Switch(3),
+        "no policy: as before"
+    );
+}
+
+#[test]
+fn ranked_before_quota_in_rank_order() {
+    let p = policy("a3@x ranked\na1@x ranked warn=99\n");
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (93.0, Some(SOON)), (10.0, Some(LATER))), // rank 2, under its own 99
+            acct(2, "ok", (0.0, Some(SOON)), (0.0, Some(LATER))),   // quota, most left
+            acct(3, "ok", (95.0, Some(SOON)), (0.0, Some(LATER))),  // rank 1, past 90
+            acct(4, "ok", (95.0, Some(SOON)), (0.0, None)),
+        ],
+    );
+    assert_eq!(choose(&l, &on(4), &rules(&p), MARGIN), Choice::Switch(1));
+    // Rank 1 under its threshold wins over rank 2.
+    let l = list(
+        4,
+        &[
+            acct(1, "ok", (0.0, Some(SOON)), (0.0, Some(LATER))),
+            acct(3, "ok", (80.0, Some(SOON)), (0.0, Some(LATER))),
+            acct(4, "ok", (95.0, Some(SOON)), (0.0, None)),
+        ],
+    );
+    assert_eq!(choose(&l, &on(4), &rules(&p), MARGIN), Choice::Switch(3));
+}
+
+#[test]
+fn switch_back_candidates_and_the_gap() {
+    let p = policy("a1@x ranked\na2@x ranked\n");
+    let r = rules(&p);
+    // On rank 2: rank 1 with no known available-at is due; one in the
+    // future is not; one past is.
+    assert!(switch_back_due(&r, Some("a2@x"), &[], |_| None, SOON));
+    assert!(!switch_back_due(
+        &r,
+        Some("a2@x"),
+        &[],
+        |_| Some(LATER),
+        SOON
+    ));
+    assert!(switch_back_due(&r, Some("a2@x"), &[], |_| Some(SOON), SOON));
+    // On rank 1: nothing above.
+    assert!(!switch_back_due(&r, Some("a1@x"), &[], |_| None, SOON));
+    // Unranked current: every ranked account is above.
+    assert!(switch_back_due(
+        &r,
+        Some("a7@x"),
+        &[],
+        |e| (e == "a2@x").then_some(LATER),
+        SOON
+    ));
+    // Unknown current email: not considered.
+    assert!(!switch_back_due(&r, None, &[], |_| None, SOON));
+    // A ranked account cswap does not have is not a reason to list.
+    assert!(!switch_back_due(
+        &r,
+        Some("a2@x"),
+        &["a2@x", "a4@x"],
+        |_| None,
+        SOON
+    ));
+
+    let at = |p1: f64| {
+        list(
+            2,
+            &[
+                acct(1, "ok", (p1, Some(SOON)), (0.0, Some(LATER))),
+                acct(2, "ok", (50.0, Some(SOON)), (0.0, Some(LATER))),
+            ],
+        )
+    };
+    assert_eq!(
+        switch_back(&at(80.0), &on(2), &r),
+        Some(1),
+        "80 is 10 under 90"
+    );
+    assert_eq!(switch_back(&at(85.0), &on(2), &r), None, "inside the gap");
+    assert_eq!(
+        switch_back(&at(80.0), &on(1), &r),
+        None,
+        "nothing above rank 1"
+    );
+
+    // Known available-at from a list: at each account's own threshold.
+    let l = list(
+        2,
+        &[
+            acct(1, "ok", (95.0, Some(SOON)), (0.0, Some(LATER))),
+            acct(2, "ok", (50.0, Some(SOON)), (0.0, Some(LATER))),
+        ],
+    );
+    let known = known_available_at(&l, &r);
+    assert_eq!(
+        known,
+        vec![("a1@x".into(), Some(SOON)), ("a2@x".into(), None)]
+    );
+    let lenient = policy("a1@x ranked warn=96\n");
+    assert_eq!(
+        known_available_at(&l, &rules(&lenient))[0],
+        ("a1@x".into(), None)
+    );
 }
