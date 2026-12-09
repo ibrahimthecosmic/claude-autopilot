@@ -8,9 +8,10 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::{Pid, Signal, WaitOptions};
 
+use crate::control::{self, Control};
 use crate::pty::Pty;
 use crate::term::{self, RawMode};
 
@@ -40,13 +41,36 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
         signal_hook::low_level::pipe::register(sig, tx)?;
         pipes.push((sig, rx));
     }
+    let mut control = Control::start(program, args.len());
     let real = program.to_string_lossy();
-    let env = [
+    let sock = control
+        .as_ref()
+        .map(|c| c.sock().to_string_lossy().into_owned());
+    let mut env = vec![
         (NESTED_MARKER, "1"),
         ("CLAUDE_AUTOPILOT_CLAUDE", real.as_ref()),
     ];
-    let (pty, child) = Pty::spawn(program, args, term::size(), &env)?;
-    let pid = Pid::from_child(&child);
+    let mut env_remove = Vec::new();
+    match &sock {
+        Some(path) => env.push((control::SOCK_VAR, path.as_str())),
+        None => env_remove.push(control::SOCK_VAR),
+    }
+    let (pty, child) = Pty::spawn(program, args, term::size(), &env, &env_remove)?;
+    let status = relay(&pty, &child, &pipes, control.as_mut());
+    if let (Ok(code), Some(c)) = (&status, control.as_mut()) {
+        c.on_exit(*code);
+    }
+    status
+}
+
+/// Relays until the session exits; its exit status.
+fn relay(
+    pty: &Pty,
+    child: &std::process::Child,
+    pipes: &[(i32, UnixStream)],
+    mut control: Option<&mut Control>,
+) -> io::Result<u8> {
+    let pid = Pid::from_child(child);
     let mut raw = Some(RawMode::enter()?);
     let mut stdin_open = true;
     let mut buf = vec![0u8; 16 * 1024];
@@ -55,30 +79,51 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
     rustix::io::ioctl_fionbio(&pty.master, true)?;
 
     let status = loop {
-        let mut fds: Vec<PollFd<'_>> = Vec::with_capacity(2 + pipes.len());
+        let control_fds = control.as_ref().map(|c| c.poll_fds()).unwrap_or_default();
+        let mut fds: Vec<PollFd<'_>> = Vec::with_capacity(2 + pipes.len() + control_fds.len());
         fds.push(PollFd::new(&pty.master, PollFlags::IN));
-        for (_, rx) in &pipes {
+        for (_, rx) in pipes {
             fds.push(PollFd::new(rx, PollFlags::IN));
         }
+        let stdin_at = fds.len();
         if stdin_open {
             fds.push(PollFd::new(&stdin, PollFlags::IN));
         }
-        match rustix::event::poll(&mut fds, None) {
+        let control_at = fds.len();
+        for fd in &control_fds {
+            fds.push(PollFd::from_borrowed_fd(*fd, PollFlags::IN));
+        }
+        // Only open connections have deadlines; otherwise the loop sleeps
+        // until something happens (I6).
+        let timeout = control
+            .as_ref()
+            .and_then(|c| c.timeout())
+            .and_then(|d| Timespec::try_from(d).ok());
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
         let ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
         drop(fds);
+        drop(control_fds);
+        if let Some(c) = control.as_deref_mut() {
+            c.on_ready(&ready[control_at..]);
+        }
 
         if ready[0] && !copy_out(&pty.master, &mut buf, &mut stdout)? {
             // The slave side closed: the session is gone or going.
             break wait_exit(pid)?;
         }
-        if stdin_open && ready[ready.len() - 1] {
+        if stdin_open && ready[stdin_at] {
             match rustix::io::read(stdin, &mut buf) {
                 Ok(0) => stdin_open = false,
-                Ok(n) => write_all(pty.master.as_fd(), &buf[..n])?,
+                Ok(n) => {
+                    write_all(pty.master.as_fd(), &buf[..n])?;
+                    if let Some(c) = control.as_deref_mut() {
+                        c.on_input(&buf[..n]);
+                    }
+                }
                 Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
                 Err(_) => stdin_open = false,
             }
@@ -89,9 +134,9 @@ pub fn run(program: &Path, args: &[OsString]) -> io::Result<u8> {
             }
             drain(rx);
             match *sig {
-                signal_hook::consts::SIGWINCH => resize(&pty),
+                signal_hook::consts::SIGWINCH => resize(pty),
                 signal_hook::consts::SIGCHLD => {
-                    if let Some(st) = reap(pid, &mut raw, &pty)? {
+                    if let Some(st) = reap(pid, &mut raw, pty)? {
                         // Flush what the session wrote before it exited.
                         while copy_out(&pty.master, &mut buf, &mut stdout)? {}
                         drop(raw.take());

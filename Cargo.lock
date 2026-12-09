@@ -14,6 +14,7 @@ version = "0.1.0"
 dependencies = [
  "claude-autopilot-core",
  "rustix",
+ "serde_json",
  "signal-hook",
 ]
 

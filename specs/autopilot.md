@@ -510,12 +510,14 @@ Tests are named when the milestone that builds them opens.
   `crates/claude-autopilot-core/tests/it/launch.rs`.
 - Channels (M2): `crates/claude-autopilot/tests/it/channel.rs`:
   `runtime_dir_with_another_mode_runs_plain_pass_through`,
-  `stale_socket_is_unlinked_and_the_path_exported`,
+  `socket_path_is_exported_with_mode_0600`,
   `socket_is_removed_on_exit`, `silent_client_is_dropped_after_the_deadline`,
   `log_starts_with_the_header_lines`,
   `hook_without_a_socket_prints_nothing_and_exits_0`,
   `hook_with_a_dead_socket_gives_up_within_3s`,
-  `client_subcommands_run_inside_a_session`.
+  `client_subcommands_run_inside_a_session`; a stale socket file:
+  `crates/claude-autopilot/src/control.rs` `a_stale_socket_file_is_replaced`
+  (the name is the wrapper's pid, which a test cannot know in advance).
 - Status line (M2): `crates/claude-autopilot/tests/it/statusline.rs`:
   `user_status_line_output_passes_through_unchanged`,
   `no_user_status_line_prints_nothing`,

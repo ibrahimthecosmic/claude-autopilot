@@ -2,9 +2,12 @@
 //!
 //! Spec: specs/autopilot.md "Real binary and pass-through".
 
+mod control;
 mod locate;
+mod log;
 mod pty;
 mod relay;
+mod runtime;
 mod term;
 
 use std::ffi::OsString;

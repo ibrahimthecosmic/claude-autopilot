@@ -14,8 +14,9 @@ publish = false
 [workspace.dependencies]
 claude-autopilot-core = { path = "crates/claude-autopilot-core" }
 # Safe wrappers over the Linux syscalls the wrapper needs (pty, termios,
-# poll, setsid, TIOCSCTTY, kill) without libc: raw syscalls, small binary.
-rustix = { version = "1.1", default-features = false, features = ["std", "pty", "termios", "process", "event", "fs", "stdio"] }
+# poll, setsid, TIOCSCTTY, kill, timerfd on CLOCK_BOOTTIME) without libc:
+# raw syscalls, small binary.
+rustix = { version = "1.1", default-features = false, features = ["std", "pty", "termios", "process", "event", "fs", "stdio", "time"] }
 # Signal delivery to the event loop through a self-pipe (safe API).
 signal-hook = { version = "0.4", default-features = false }
 # JSON for the control protocol, hook and status line input and the
