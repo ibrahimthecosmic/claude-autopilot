@@ -13,7 +13,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- M3 T7 (binary: watches and e2e).
+- M3 T7 (binary: watches and e2e); handoff in `.tmp/handoff.md`.
 
 ## Next
 
