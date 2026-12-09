@@ -12,12 +12,13 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- None.
+- M4 (usage limits, account switching), branch `m4-limits`, tasks in `plans/milestones/M4-limits.md`.
 
 ## Next
 
-1. Open M4 (usage limits, account switching): `milestone` skill.
+1. M4 T1: spec gaps (`spec` skill).
 
 ## Waiting on the user
 
-- None. `main` has one unpushed commit (836f4e1, M3 lessons): it goes out with M4's first push (user).
+- None. `main` has two unpushed commits (836f4e1 M3 lessons, 27f6ca5 state): they go out with M4's first push (user).
+- M4 T7 needs the user's go-ahead: a real `cswap switch`, and an account at its limit.
