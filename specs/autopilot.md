@@ -157,13 +157,16 @@ Snapshot fields used, each validated (missing or ill-typed → that figure
 is unknown, logged once, and decisions needing it are not taken):
 `session_id`, `prompt_id`, `version`, `context_window.current_usage`
 (input + cache read + cache creation tokens), `context_window_size`,
-`rate_limits.five_hour|seven_day.{used_percentage, resets_at}`.
+`rate_limits.five_hour|seven_day.{used_percentage, resets_at}`, `vim`.
+`null` counts as unknown without a log line: right after a compaction
+`context_window.current_usage` is `null` until the next request (D11).
 
 ### Turn state
 
 The planner's view of the session, from events only:
 
-- **Starting**: until the first `SessionStart`. Nothing is typed.
+- **Starting**: until the first `SessionStart`. Nothing is typed (a new
+  folder's trust dialog comes first, its default is "No, exit": D11).
 - **Busy**: on `UserPromptSubmit`, `PreToolUse`/`PostToolUse` without
   `agent_id`, or a snapshot whose `prompt_id` differs from the last.
 - **Settling**: on `Stop` the wrapper did not block, on `StopFailure`, on
@@ -179,14 +182,16 @@ The planner's view of the session, from events only:
 
 A Busy state lasting more than 2 h is logged (no action).
 `Stop.background_tasks` or `session_crons` non-empty is recorded: work is
-still in flight even though the turn ended.
+still in flight even though the turn ended. A background task finishing
+starts a turn of its own (`UserPromptSubmit` with a prompt beginning
+`<task-notification>`, D11): Busy as any turn.
 
 ### Typing
 
 The wrapper types only when all hold (I2): the state is Idle or Waiting;
 no event arrived in the last 3 s; the user pressed no key for
 `IDLE_GUARD`; the input line is clean; the session's Vim mode is off (the
-snapshot's `vim` field). Otherwise it waits for the next change and
+snapshot has no `vim` key: D11). Otherwise it waits for the next change and
 re-checks.
 
 - **Keys** are the user's key and paste input: focus reports (`ESC [ I`,
@@ -194,12 +199,15 @@ re-checks.
   position, device attributes) are passed through but do not count.
 - **Input line**: dirty from the first user key after an Enter, a
   `UserPromptSubmit` or a clear; clean on those. When it is dirty and
-  everything else holds, the wrapper clears it with the line-clear key
-  found in the M1 probe, then types; never Ctrl-C (a second press exits)
+  everything else holds, the wrapper clears it with Ctrl-U (`0x15`, D11),
+  then types; never Ctrl-C (a second press exits)
   or Esc Esc (opens rewind).
 - **Typed text** is one line: control characters and newlines in it are
-  replaced by spaces. The text is written, then after 300 ms `\r` (the
-  exact sequence is fixed by the M1 probe).
+  replaced by spaces. The text is written, then after 500 ms `\r` (D11).
+  A typed message's `UserPromptSubmit` prompt must equal the text; a
+  mismatch (a draft Ctrl-U did not fully clear) is logged with a failure
+  notice. A typed `/compact` fires no `UserPromptSubmit`: its receipt is
+  `PreCompact` (D11).
 - **No blind retries** (I5): if a typed `/compact` gets no `PreCompact`
   within 60 s, or a typed message no `UserPromptSubmit` within 30 s, the
   wrapper logs it, queues a notice, and returns to Idle. It types it again
@@ -402,12 +410,9 @@ lines, shell-style comments). Environment wins.
 
 ## Edge cases and failure modes
 
-- Hooks from `--settings` replace project hooks instead of merging →
-  deliver hooks through a session plugin (`--plugin-dir`) instead (M1
-  probe; a D-entry records the outcome).
 - Sandboxed Bash cannot reach the socket → `request` exits 3 with the
   reason; the allowlist entry in the wrapper's settings is meant to
-  prevent it (M1 probe).
+  prevent it (M2 probe).
 - `/clear` (`SessionStart` source `clear`) → pending request, waits and
   notices dropped (logged); the new session id is adopted.
 - Session exits while anything is pending → nothing is typed; poweroff

@@ -6,8 +6,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Now
 
-- Milestone: M1 (pass-through wrapper and probes), `plans/milestones/M1-passthrough.md`, branch `m1-passthrough` (not pushed). T1–T4 done: spec reviewed and Accepted, pty pass-through with 13 tests.
-- Design: `specs/autopilot.md` (Accepted). Decisions D1–D10. Backlog: B1 (Ctrl-Z).
+- Milestone: M1 (pass-through wrapper and probes), `plans/milestones/M1-passthrough.md`, branch `m1-passthrough` (pushed; CI runs on main only). T1–T6 done: spec Accepted, pty pass-through with 13 tests, live probes recorded in D11.
+- Design: `specs/autopilot.md` (Accepted). Decisions D1–D11. Backlog: B1 (Ctrl-Z).
 - Repository on GitHub, private: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`.
 
 ## In flight
@@ -16,11 +16,9 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M1 T5/T6: probes in a live Claude Code session (scratch project): typed `/compact` submission, line-clear key, `--settings` hook merging and status line override, sandbox socket access. Each result → a D-entry; spec updated where a probe disagrees.
-2. M1 T7: live check of the wrapper in a real terminal (the user runs it).
+1. M1 T7: live check of the wrapper in a real terminal (the user runs `cargo install --path crates/claude-autopilot --locked`, then `claude-autopilot` in a project: resize, Ctrl-C, `/exit`).
+2. Close M1 (`scripts/check --all`, merge to main; pushing main runs CI once).
 
 ## Waiting on the user
 
-- Go-ahead to drive a live `claude` in a scratch folder for the T5/T6 probes (uses a little of the user's quota).
-- Whether to push `m1-passthrough` (pushing a branch costs no CI minutes: CI runs on main only).
-- Outside this repo: whether to `git init` agentic-workflow, and to change its template default `CONTEXT_WINDOW` from 400000 to 1000000.
+- T7 live check.

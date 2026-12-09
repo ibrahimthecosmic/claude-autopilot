@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D10**. Newest first. Grep, never read whole:
+**Max: D11**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,34 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D11 · 2026-12-09 · M1 probe results (Claude Code 2.1.340)
+
+**Decision.** The design stands; the probe fixed these details. Hooks from
+`--settings` and from the project both run (merged), so hooks stay in
+`--settings`, no `--plugin-dir`. A `--settings` `statusLine` replaces the
+user's, so the wrapper runs the user's command itself (as specced). The
+`PreCompact` hook's stdout is used as the instructions of a bare typed
+`/compact` (a token it asked for appeared in the summary). Typed `/compact`
+then `\r` 700 ms later runs the built-in command even with a project
+command `/compact-probe` in the menu (exact match is highlighted first),
+and fires no `UserPromptSubmit`: its receipt is `PreCompact(manual)`, then
+`SessionStart(compact)` and `PostCompact`. A typed message submits with
+the text then `\r` 500 ms later. Ctrl-U (`0x15`) clears a half-typed line
+(Claude Code shows "ctrl+y to paste deleted text"). The status line JSON
+has no `vim` key with Vim mode off; right after a compaction
+`context_window.current_usage` and `used_percentage` are `null`. A
+background shell finishing starts a turn whose `UserPromptSubmit` prompt
+begins `<task-notification>`; `Stop.background_tasks` lists running tasks
+with `status`. A new folder's trust dialog (default "No, exit") comes
+before `SessionStart`. `/exit` → exit status 0. **Why.** Measured, not
+assumed (M1 exit gate). **Rejected.** `--plugin-dir` for hooks (not
+needed). **Not probed** (moved): sandboxed Bash reaching the socket (M2,
+needs the socket); `StopFailure(rate_limit)` with
+`autoContinueAtUsageLimit: false` (M4, needs a limited account); the
+`vim` key with Vim mode on; Ctrl-U on a multi-line draft. **Source.** M1
+T5/T6 probe in a scratch project, haiku, driven through a pty, hooks
+logging to a file.
 
 ## D10 · 2026-12-09 · Spec review: what changed and why
 
