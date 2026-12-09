@@ -21,4 +21,6 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Waiting on the user
 
-- None.
+- Go-ahead to drive a live `claude` in a scratch folder for the T5/T6 probes (uses a little of the user's quota).
+- Whether to push `m1-passthrough` (pushing a branch costs no CI minutes: CI runs on main only).
+- Outside this repo: whether to `git init` agentic-workflow, and to change its template default `CONTEXT_WINDOW` from 400000 to 1000000.
