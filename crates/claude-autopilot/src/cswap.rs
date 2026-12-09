@@ -349,6 +349,16 @@ mod tests {
         assert!(a.try_take().expect("a"));
         assert!(!b.try_take().expect("b"), "held by a");
         a.release();
-        assert!(b.try_take().expect("b again"));
+        // A flock belongs to the open file, which a child forked by a
+        // concurrent test shares until its exec closes it (CLOEXEC): give
+        // such a child a moment, as a second wrapper's retry would.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !b.try_take().expect("b again") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "released, yet still held after 2 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
