@@ -16,7 +16,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Next
 
-1. M4 T2: cswap output and the account choice (core).
+1. M4 T3: the quota notice and exhaustion (core).
 
 ## Waiting on the user
 

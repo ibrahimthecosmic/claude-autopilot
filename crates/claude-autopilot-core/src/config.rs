@@ -16,7 +16,7 @@ pub enum HandoffAt {
 }
 
 /// The values the planner works with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// `IDLE_GUARD`: no typing within this long after a user key.
     pub idle_guard: Duration,
@@ -24,6 +24,12 @@ pub struct Config {
     pub handoff_at: HandoffAt,
     /// `CONTEXT_WINDOW`: the window `HANDOFF_AT` percentages refer to.
     pub context_window: u64,
+    /// `QUOTA_WARN_AT`: percent of a usage window, 1–100.
+    pub quota_warn_at: u8,
+    /// `RESET_MARGIN`: wait this long past a reset.
+    pub reset_margin: Duration,
+    /// `CSWAP`: the cswap binary.
+    pub cswap: String,
 }
 
 impl Default for Config {
@@ -32,6 +38,9 @@ impl Default for Config {
             idle_guard: Duration::from_secs(30),
             handoff_at: HandoffAt::Tokens(350_000),
             context_window: 1_000_000,
+            quota_warn_at: 90,
+            reset_margin: Duration::from_mins(5),
+            cswap: "cswap".to_owned(),
         }
     }
 }
@@ -51,7 +60,14 @@ impl HandoffAt {
 }
 
 /// The keys the wrapper reads, by name.
-const KEYS: [&str; 3] = ["IDLE_GUARD", "HANDOFF_AT", "CONTEXT_WINDOW"];
+const KEYS: [&str; 6] = [
+    "IDLE_GUARD",
+    "HANDOFF_AT",
+    "CONTEXT_WINDOW",
+    "QUOTA_WARN_AT",
+    "RESET_MARGIN",
+    "CSWAP",
+];
 /// The keys read from a project's `.claude/aw/config`.
 const AW_KEYS: [&str; 2] = ["HANDOFF_AT", "CONTEXT_WINDOW"];
 
@@ -161,6 +177,17 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> bool {
             .filter(|&n| n > 0)
             .map(|n| cfg.context_window = n)
             .is_some(),
+        "QUOTA_WARN_AT" => digits(value)
+            .filter(|p| (1..=100).contains(p))
+            .and_then(|p| u8::try_from(p).ok())
+            .map(|p| cfg.quota_warn_at = p)
+            .is_some(),
+        "RESET_MARGIN" => crate::request::duration(value)
+            .map(|d| cfg.reset_margin = d)
+            .is_some(),
+        "CSWAP" => (!value.is_empty())
+            .then(|| value.clone_into(&mut cfg.cswap))
+            .is_some(),
         _ => false,
     }
 }
@@ -174,6 +201,9 @@ fn show(cfg: &Config, key: &str) -> String {
             HandoffAt::Percent(p) => format!("{p}%"),
         },
         "CONTEXT_WINDOW" => cfg.context_window.to_string(),
+        "QUOTA_WARN_AT" => cfg.quota_warn_at.to_string(),
+        "RESET_MARGIN" => crate::request::duration_text(cfg.reset_margin),
+        "CSWAP" => cfg.cswap.clone(),
         _ => String::new(),
     }
 }
