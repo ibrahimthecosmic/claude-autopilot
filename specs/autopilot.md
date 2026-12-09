@@ -161,6 +161,15 @@ Without `CLAUDE_AUTOPILOT_SOCK`, or when the socket fails, each prints
 nothing and exits 0 (the status line still runs the user's command).
 Events carrying `agent_id` (a subagent's tool calls) are forwarded with it
 and never change the turn state or receive a notice.
+What a hook prints comes back in the wrapper's reply to its event
+(`{"ok":true,"print":<text>}`, built by the planner in the form the event
+takes: plain text for `SessionStart` and `PreCompact`, the
+`hookSpecificOutput.additionalContext` JSON for `UserPromptSubmit` and
+`PostToolUse`, the decision JSON for `Stop`); the client writes it to
+stdout unchanged. A reply without `print`, or none within 3 s, prints
+nothing. A notice or instructions carried in a reply count as delivered
+when the reply is written (the wrapper cannot see whether the client
+printed them).
 
 | Event | Tells the wrapper | Prints |
 | ----- | ----------------- | ------ |
@@ -173,14 +182,23 @@ and never change the turn state or receive a notice.
 | `PreCompact` | compaction starting: `trigger`, `custom_instructions` | the instructions to use (see "Compaction") or nothing |
 | `PostCompact` | compaction finished | nothing |
 
-Built in stages: from M2 every hook sends its event and prints nothing;
-the agent guide, notices and `Stop` blocking arrive with requests in M3
-(until then `request` prints that it is not available and exits 2).
+Built in stages: M2's hooks send their event and print nothing. M3 adds
+the agent guide, the context and failure notices, `Stop` blocking, the
+`PreCompact` instructions and the requests `compact` and `cancel`; the
+quota notice comes with M4, `request poweroff` with M5 (until then it is
+rejected: "poweroff is not available in this version", exit 1).
 
-**Agent guide**: a short paragraph: this session runs under
-claude-autopilot; to compact run `claude-autopilot request compact …`
-after writing the handoff; to wait on a long process use `--then wait`;
-poweroff is allowed or not; `claude-autopilot status` shows the state.
+**Agent guide** (the poweroff sentence from M5):
+
+> This session runs under claude-autopilot, which types for you when
+> nobody is at the keyboard. To compact: write your handoff, then run
+> `claude-autopilot request compact --file <instructions>` (or the
+> instructions on stdin, at most 10,000 characters); the wrapper types
+> /compact, hands Claude Code your instructions, then types a continue
+> message. To wait for a long process with a small context, add
+> `--then wait` and `--wait-pid <pid>` or `--wait-file <path>`.
+> Poweroff is <allowed | not allowed> in this session. `claude-autopilot
+> status` shows the wrapper's state.
 
 **Status line**: `claude-autopilot statusline` reads its stdin to the end
 (the JSON is the **snapshot**), hands it to a helper copy of itself
@@ -236,6 +254,9 @@ The planner's view of the session, from events only:
   `PreCompact` arrives) until `PostCompact` or `SessionStart(compact)`,
   whichever comes first (the other is ignored); at most 10 min, then a
   failed compaction (below). A `StopFailure` while Compacting also fails it.
+  A typed compaction (the wrapper's or the user's) ends in Settling, so
+  Idle follows 3 s later as after a turn; an automatic one returns to the
+  state it interrupted.
 - **Waiting**: Idle, with a wait condition, limit reset or poweroff delay
   pending.
 
@@ -269,9 +290,10 @@ re-checks.
   `PreCompact` (D11).
 - **No blind retries** (I5): if a typed `/compact` gets no `PreCompact`
   within 60 s, or a typed message no `UserPromptSubmit` within 30 s, the
-  wrapper logs it, queues a notice, and returns to Idle. It types it again
-  only if the transcript (`transcript_path`) shows the text was not
-  received.
+  wrapper logs it, queues a failure notice, drops the request, and
+  returns to Idle. It never types it again; Claude or the user asks again
+  (D16; a transcript check that could tell a lost keystroke from a slow
+  one is B3).
 
 ### Requests (Claude → wrapper)
 
@@ -281,8 +303,10 @@ what will happen, or why not, and exits 0 when accepted, 1 when rejected,
 all). There is **one pending request slot**: a new request replaces the
 pending one, and the reply says so. Requests arriving while Compacting are
 rejected. A request arriving while Idle starts its flow at once (after the
-typing rules). Relative paths are relative to the session's cwd (from the
-hook events).
+typing rules). Relative paths are relative to the CLI's own working
+directory, as for any shell command; the CLI sends them absolute (D16).
+Durations (`--timeout`, and the configuration's) are a number with `s`,
+`m` or `h`, or a plain number of seconds.
 
 - `request compact [--then continue|wait] [--wait-pid N] [--wait-file
   PATH] [--timeout DUR] [--handoff PATH] (--file F | stdin)`: compact with
@@ -296,12 +320,13 @@ hook events).
   already does; created by rename counts; a missing parent directory →
   rejected). `--timeout` defaults to 12 h for any wait. `--handoff` names
   the file the continue message points to (default `.tmp/handoff.md` if it
-  exists at request time, else none).
+  exists at request time, else none). Empty instructions → rejected;
+  neither `--file` nor piped stdin (stdin a terminal) → usage, exit 2.
 - `request poweroff`: power off after the work ends. Rejected unless the
   session was started with poweroff allowed (`CLAUDE_AUTOPILOT_POWEROFF=1`
   or `claude-autopilot --allow-poweroff`), and unless logind's
   `CanPowerOff` is `yes`.
-- `request cancel`: drop the pending request, any wait and any poweroff.
+- `request cancel`: drop the pending request, any wait and any poweroff; with nothing to drop it is still accepted and says so.
 - `status [--json]`: the planner's state, the session id, the last
   snapshot's figures (context tokens and window, each window's percentage
   and reset, the Claude Code version), the pending request, waits, and the
@@ -326,16 +351,18 @@ request is pending or Compacting, and the context and quota notices clear
 on compaction.
 
 - **Context**: context tokens ≥ `HANDOFF_AT`, the threshold clamped to 85%
-  of `context_window_size`. Text: stop starting new work, finish or park
-  the step, write the handoff, then `claude-autopilot request compact
-  --file …`. Raised again at every further 10% of the window.
+  of `context_window_size` (`HANDOFF_AT=0`: never). Raised again at every
+  further 10% of the window. Text: `Autopilot: the context is at <N>k
+  tokens (<P>% of the window), past the handoff threshold (<T>k). Stop
+  starting new work; finish or park the current step, write the handoff,
+  then run claude-autopilot request compact --file <instructions>.`
 - **Quota**: `five_hour` or `seven_day` ≥ `QUOTA_WARN_AT` on the current
   account. Text names the window, the percentage and the reset time (UTC),
   then the same handoff-and-compact instruction. Keyed by (account,
   window, `resets_at` rounded to the minute).
 - **Failure**: a typed command that got no reaction, a failed compaction,
-  a cswap failure: what happened and that the wrapper has stopped acting
-  on it.
+  a cswap failure. Text: `Autopilot: <what happened>; the wrapper has
+  stopped acting on it.` Asks for nothing, so it is delivered once.
 
 ### Compaction
 
@@ -350,11 +377,13 @@ on compaction.
    - `trigger: auto` (Claude Code compacting by itself, mid-turn or idle)
      → print the pending request's instructions, which consumes it (no
      continue message: the turn is still running), or, with none pending,
-     the **fallback instructions** (keep the task, every user request and
-     decision, the handoff path if one exists, the next step; drop tool
-     output). The state returns to what it was.
+     the **fallback instructions**: `Keep: the task and its goal; every
+     request and decision of the user, in their words; the handoff file's
+     path if one exists, and that it is authoritative; the next step.
+     Drop: tool output, file contents, finished investigations.` The state
+     returns to what it was.
 4. `PostCompact` / `SessionStart(compact)` → the **account check**
-   ("Limits"), then, for `--then continue`, type the continue message:
+   ("Limits"; from M4), then, for `--then continue`, type the continue message:
    `Autopilot: compaction done. Read <handoff> and continue the task.`
    (without a handoff: `Autopilot: compaction done. Continue the task.`).
 5. `--then wait`: type nothing; arm the wait condition. When it fires, type
@@ -449,7 +478,16 @@ is an argument.
 ### Configuration
 
 Environment variables, or `~/.config/claude-autopilot/config` (`KEY=value`
-lines, shell-style comments). Environment wins.
+lines, shell-style comments). Environment wins, then that file, then (for
+`HANDOFF_AT` and `CONTEXT_WINDOW`) the project's `.claude/aw/config` under
+the launch cwd, then the default. `.claude/aw/config` is shell, sourced by
+the project's own hooks; the wrapper never runs it: it reads only lines of
+the form `KEY=value`, `KEY="value"` or `KEY='value'` for those two keys
+and ignores the rest. Values are read once at start and logged with their
+source; a value that does not parse is logged and the next source is used.
+`HANDOFF_AT` is tokens (`350000`, `350k`, `1m`) or a percent (`35%`).
+M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; the others
+arrive with the milestone that uses them.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -558,16 +596,51 @@ Tests are named when the milestone that builds them opens.
   `ill_typed_snapshot_fields_are_unknown`; end to end with a fake claude:
   `crates/claude-autopilot/tests/it/session.rs`
   `hooks_drive_the_turn_state_to_idle`, `status_shows_the_last_snapshot`.
-- Typing rules: never while Busy, Settling or Starting, within
-  `IDLE_GUARD`, with Vim mode on; a dirty line is cleared first; no blind
-  retry.
-- Subagent events change no state and receive no notice.
-- Compaction: `/compact` typed once, instructions returned to the
-  wrapper's `PreCompact`, continue typed once; a user's own `/compact`
-  keeps its instructions; auto compaction gets the pending or fallback
-  instructions and no continue message; a failed compaction ends Idle.
-- `--then wait`: types nothing after compaction; wakes exactly once, also
-  after unrelated turns; a dead pid is rejected at request time.
+- Requests (M3): `crates/claude-autopilot-core/tests/it/request.rs`:
+  `compact_arguments_parse_and_relative_paths_become_absolute`,
+  `wait_options_need_then_wait`,
+  `instructions_over_10000_characters_or_empty_are_rejected`,
+  `a_new_request_replaces_the_pending_one_and_says_so`,
+  `requests_while_compacting_are_rejected`,
+  `cancel_drops_the_request_and_the_wait`,
+  `status_shows_the_pending_request_and_wait`; the CLI:
+  `crates/claude-autopilot/tests/it/request.rs`
+  `request_outside_autopilot_exits_2`,
+  `request_with_a_dead_socket_exits_3`,
+  `rejected_request_exits_1_with_the_reason`,
+  `a_dead_pid_is_rejected_at_request_time`,
+  `poweroff_is_not_available_yet`.
+- Typing (M3): `crates/claude-autopilot-core/tests/it/typing.rs`:
+  `never_types_while_starting_busy_settling_or_compacting`,
+  `waits_out_idle_guard_after_a_key`,
+  `waits_3s_after_the_last_event`, `vim_mode_blocks_typing`,
+  `dirty_line_is_cleared_with_ctrl_u_first`,
+  `focus_and_mouse_reports_do_not_dirty_the_line`,
+  `text_then_enter_after_500ms_control_characters_replaced`,
+  `no_reaction_is_logged_noticed_and_never_retyped`.
+- Compaction and waits (M3): `crates/claude-autopilot-core/tests/it/compaction.rs`:
+  `requested_compaction_types_once_and_continues_once`,
+  `continue_names_the_handoff_when_there_is_one`,
+  `users_own_compact_keeps_its_instructions`,
+  `auto_compaction_gets_pending_or_fallback_instructions_and_no_continue`,
+  `failed_compaction_ends_idle_with_a_notice`,
+  `then_wait_types_nothing_and_wakes_once`,
+  `wake_survives_unrelated_turns`, `wait_times_out`,
+  `wall_clock_wake_only_while_waiting`.
+- Notices and hook output (M3): `crates/claude-autopilot-core/tests/it/notices.rs`:
+  `context_notice_at_threshold_and_every_further_10_percent`,
+  `threshold_is_clamped_to_85_percent_and_0_turns_it_off`,
+  `delivered_at_most_3_times_2_min_apart`,
+  `held_while_compacting_and_cleared_after`,
+  `subagent_events_receive_no_notice`,
+  `stop_is_blocked_with_the_notice_unless_stop_hook_active`,
+  `session_start_prints_the_agent_guide_and_the_handoff_line`;
+  configuration: `crates/claude-autopilot-core/tests/it/config.rs`
+  `environment_then_file_then_aw_config_then_default`,
+  `aw_config_lines_are_read_never_run`, `bad_values_fall_through`.
+- End to end with a fake claude (M3): `crates/claude-autopilot/tests/it/compaction.rs`:
+  `requested_compaction_end_to_end`, `then_wait_woken_by_a_pid_exit`,
+  `context_notice_reaches_the_session`.
 - Limits: notices per key and cap; account choice; no-account wait until
   available-at + margin; switch caps and cycle cap; `rate_limit` failure →
   switch, compact, continue; transient failure backoff.

@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D15**. Newest first. Grep, never read whole:
+**Max: D16**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,22 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D16 · 2026-12-09 · No retype; request paths from the CLI's cwd
+
+**Decision.** A typed `/compact` or message that gets no reaction is
+logged, noticed and dropped, never typed again. Relative paths in
+`request` are resolved by the CLI against its own working directory and
+sent absolute. Also settled at M3's opening: a hook's output travels in
+the wrapper's reply (`print`); the wrapper reads `.claude/aw/config` as
+`KEY=value` lines and never sources it. **Why.** A retype needs proof the
+first one was lost, and the only proof is Claude Code's transcript, an
+undocumented format: guessing risks a double `/compact` (I3, I5). Claude
+writes paths as shell arguments, so the shell's directory is what it
+means; Claude's Bash may have `cd`'d away from the session's cwd.
+**Rejected.** The transcript check (kept as B3); the session's cwd from
+hook events. **Source.** User, 2026-12-09, at M3's opening: "Never retype
+(Recommended)", "The CLI's cwd (Recommended)".
 
 ## D15 · 2026-12-09 · Live probe: sandboxed Bash reaches the socket; status line runs under sh
 
