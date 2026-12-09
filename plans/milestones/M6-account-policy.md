@@ -17,7 +17,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   it, an in-place write, a delete, and the directory created after the
   watch — done when `specs/accounts.md` "Interactions" names the probe
   and its result; touches specs only (probe in `.tmp/`)
-- [ ] T2 `policy` module in the core: parse the policy file, reject
+- [x] T2 `policy` module in the core: parse the policy file, reject
   invalid files whole, resolve an account's threshold — done when
   `valid_forms_read`, `each_invalid_form_rejects_the_file` pass;
   touches `claude-autopilot-core`

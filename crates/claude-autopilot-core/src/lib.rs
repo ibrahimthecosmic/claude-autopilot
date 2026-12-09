@@ -11,6 +11,7 @@ pub mod hook;
 pub mod keys;
 pub mod launch;
 pub mod planner;
+pub mod policy;
 pub mod protocol;
 pub mod request;
 pub mod screen;
