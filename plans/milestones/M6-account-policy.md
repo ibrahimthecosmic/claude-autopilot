@@ -1,6 +1,6 @@
 # M6 — Account policy
 
-Status: In progress · Branch: `m6-account-policy` · Opened 2026-12-10
+Status: Done 2026-12-10 · Branch: `m6-account-policy` (merged) · Opened 2026-12-10
 
 ## Goal
 Account policy: excluded and ranked accounts, thresholds per account,
@@ -65,3 +65,19 @@ switch-back` returns to rank 1 after a compaction.
   `specs/accounts.md` "Design").
 - The policy reaches the planner as an event; the core never reads the
   file (pure core).
+
+## Outcome
+
+Landed: the policy file (`ranked`, `quota`, `off`, thresholds per account
+and a default; a rejected file keeps the last valid policy), read at start
+and watched with inotify; the account choice by mode, rank and threshold;
+switch-back up the ranks at an account check, with `SWITCH_BACK_GAP` and
+known available-at; the current account's email from `cswap status`;
+`status` reports the policy; `claude-autopilot accounts` (a full-screen
+editor, no new dependency) and `accounts --list`.
+
+Gate: `scripts/check --all` green, 212 tests, deny ok
+(`.tmp/logs/check-all-20261209T194508Z.log`); `scripts/live-check
+switch-back` PASSED (`.tmp/logs/live-switch-back-20261209T194740Z.log`):
+from rank 2 to rank 1 after a compaction, the account-move dialog
+answered as specified, which also closed B4. No follow-up backlog items.
