@@ -65,3 +65,78 @@ fn a_saved_policy_is_applied_by_a_running_wrapper() {
     wait_policy(&s, "last good");
     s.exit();
 }
+
+/// A policy file `text` under a fresh test config directory; that directory.
+fn policy_home(name: &str, text: &str) -> std::path::PathBuf {
+    let home = crate::harness::test_dir(&format!("{name}-xdg"));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("claude-autopilot")).expect("test dir is writable");
+    std::fs::write(home.join("claude-autopilot/accounts"), text).expect("write");
+    home
+}
+
+fn list(home: &std::path::Path, cswap: &str) -> (u8, String) {
+    let home = home.display().to_string();
+    let (out, _) = crate::harness::client(
+        &["accounts", "--list"],
+        &[("XDG_CONFIG_HOME", &home), ("CSWAP", cswap)],
+        b"",
+    );
+    let code = u8::try_from(out.status.code().expect("exited")).expect("small");
+    (code, String::from_utf8(out.stdout).expect("UTF-8"))
+}
+
+#[test]
+fn list_prints_the_policy() {
+    let reset = now() + 3600;
+    let c = Cswap::new(
+        "list-policy",
+        2,
+        &[
+            account(1, 10.0, reset),
+            account(2, 20.0, reset),
+            account(3, 30.0, reset),
+        ],
+    );
+    let home = policy_home("list-policy", "a2@x ranked\na1@x off warn=95\n");
+    let (code, text) = list(&home, &c.bin());
+    assert_eq!(code, 0, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("rank"), "{text}");
+    let row = |email: &str| -> Vec<&str> {
+        lines
+            .iter()
+            .find(|l| l.contains(email))
+            .unwrap_or_else(|| panic!("{email} in {text}"))
+            .split_whitespace()
+            .collect()
+    };
+    assert_eq!(row("a2@x")[..3], ["1", "2", "a2@x"], "{text}");
+    assert!(row("a2@x").contains(&"active"), "{text}");
+    assert_eq!(row("a3@x")[..3], ["quota", "3", "a3@x"], "{text}");
+    assert_eq!(row("a1@x")[..3], ["off", "1", "a1@x"], "{text}");
+    assert!(row("a1@x").contains(&"95"), "{text}");
+    assert!(row("a3@x").contains(&"90*"), "{text}");
+    assert!(text.contains(": valid"), "{text}");
+    assert!(text.contains("default threshold 90% (built-in)"), "{text}");
+    assert_eq!(c.calls(), ["list --json"], "one list, nothing else");
+}
+
+#[test]
+fn list_exits_1_on_an_invalid_file() {
+    let reset = now() + 3600;
+    let c = Cswap::new("list-invalid", 2, &[account(2, 20.0, reset)]);
+    let home = policy_home("list-invalid", "a2@x sometimes\n");
+    let (code, text) = list(&home, &c.bin());
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("rejected: line 1: unknown mode `sometimes`"),
+        "{text}"
+    );
+    // cswap failing: the policy's own lines, and exit 1.
+    let home = policy_home("list-nocswap", "a2@x ranked\n");
+    let (code, text) = list(&home, "/nonexistent/cswap");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("cswap list failed"), "{text}");
+    assert!(text.contains("a2@x"), "{text}");
+}

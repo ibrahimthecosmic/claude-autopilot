@@ -46,7 +46,8 @@ pub const SUBCOMMANDS: &[&str] = &[
 
 /// This binary's own subcommands: as a first argument they win over a
 /// one-word prompt, inside a session too (hooks run there), D13.
-pub const CLIENT_SUBCOMMANDS: &[&str] = &["hook", "statusline", "status", "request"];
+/// `accounts` talks to no wrapper but is one of them all the same.
+pub const CLIENT_SUBCOMMANDS: &[&str] = &["hook", "statusline", "status", "request", "accounts"];
 
 /// The wrapper's own flag: allows poweroff requests for this session. It
 /// is removed before claude starts (Claude Code has no such flag).

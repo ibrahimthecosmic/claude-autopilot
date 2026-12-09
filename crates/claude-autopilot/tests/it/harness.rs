@@ -328,6 +328,10 @@ pub fn client(
         .env_remove("CLAUDE_AUTOPILOT_STATUSLINE")
         .env_remove("CLAUDE_AUTOPILOT_ACTIVE")
         .env_remove("CLAUDE_AUTOPILOT")
+        .env_remove("QUOTA_WARN_AT")
+        // `accounts` reads the policy file and runs cswap: never the user's.
+        .env("XDG_CONFIG_HOME", "/nonexistent/claude-autopilot-test")
+        .env("CSWAP", "/nonexistent/claude-autopilot-test/cswap")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -110,8 +110,9 @@ terminal ⇄ wrapper (claude-autopilot) ⇄ pty ⇄ leader ─ claude (real bina
   `claude` on `PATH` whose canonical path is not this executable. The
   session gets `CLAUDE_AUTOPILOT_CLAUDE` (the resolved path) and the nesting
   marker `CLAUDE_AUTOPILOT_ACTIVE=1`.
-- **Client subcommands**: a first argument `hook`, `statusline`, `status`
-  or `request` runs that subcommand of this binary and never a session,
+- **Client subcommands**: a first argument `hook`, `statusline`, `status`,
+  `request` or `accounts` (`specs/accounts.md` "The accounts screen")
+  runs that subcommand of this binary and never a session,
   whatever the terminal or the nesting marker (hooks run inside the
   session). The one exception is `CLAUDE_AUTOPILOT=off`, which always means
   plain claude. So with the alias, `claude status` is the wrapper's

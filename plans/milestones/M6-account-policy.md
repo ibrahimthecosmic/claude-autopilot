@@ -46,7 +46,7 @@ in the spec; live (with the user's go-ahead): `scripts/live-check
   `specs/autopilot.md` "Configuration" and "Interactions" changed — done
   when `it::accounts` `a_saved_policy_is_applied_by_a_running_wrapper`
   passes; touches `claude-autopilot`
-- [ ] T6 `accounts` as a first argument never starts a session;
+- [x] T6 `accounts` as a first argument never starts a session;
   `accounts --list` — done when `list_prints_the_policy`,
   `list_exits_1_on_an_invalid_file` pass and "Real binary and
   pass-through" names `accounts`; touches both crates (`launch`)

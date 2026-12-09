@@ -45,7 +45,7 @@ impl Cswap {
         Cswap { dir }
     }
 
-    fn bin(&self) -> String {
+    pub(crate) fn bin(&self) -> String {
         self.dir.join("cswap").display().to_string()
     }
 

@@ -58,7 +58,7 @@ alike: one term, one meaning.
 | Starting / Busy / Settling / Idle / Compacting / Waiting | the planner's turn state |
 | control socket | the wrapper's Unix socket; `CLAUDE_AUTOPILOT_SOCK` |
 | runtime directory | where the control socket and the `--settings` file live: `$XDG_RUNTIME_DIR/claude-autopilot/` |
-| client subcommand | `hook`, `statusline`, `status`, `request`: this binary talking to a wrapper, never starting a session |
+| client subcommand | `hook`, `statusline`, `status`, `request`, `accounts`: this binary's own commands, never starting a session (all but `accounts` talk to a wrapper) |
 | snapshot | the latest status line JSON (rate limits, context) |
 | request | Claude asking the wrapper for an action (`claude-autopilot request …`) |
 | notice | text the wrapper delivers to Claude through a hook, once |

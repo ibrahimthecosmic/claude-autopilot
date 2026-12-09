@@ -4,6 +4,7 @@
 //! everything here is testable without a terminal, a socket or a clock.
 //! Spec: specs/autopilot.md "Design".
 
+pub mod accounts_view;
 pub mod config;
 pub mod cswap;
 pub mod field;

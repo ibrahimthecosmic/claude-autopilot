@@ -70,6 +70,7 @@ pub fn run(args: &[OsString]) -> u8 {
         (Some("status"), None, None) => status(false),
         (Some("status"), Some("--json"), None) => status(true),
         (Some("request"), ..) => crate::request::run(&a[1..]),
+        (Some("accounts"), ..) => crate::accounts::run(&a[1..]),
         _ => usage(),
     }
 }
@@ -79,7 +80,8 @@ fn usage() -> u8 {
         "usage: claude-autopilot hook <event>   (Claude Code's hook JSON on stdin)\n       \
          claude-autopilot statusline     (Claude Code's status line JSON on stdin)\n       \
          claude-autopilot status [--json]\n       \
-         claude-autopilot request compact|cancel|poweroff …"
+         claude-autopilot request compact|cancel|poweroff …\n       \
+         claude-autopilot accounts [--list]"
     );
     2
 }

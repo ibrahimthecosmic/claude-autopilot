@@ -238,7 +238,7 @@ Made in the commit that implements them:
 - "Notices", quota: `QUOTA_WARN_AT` → the account's threshold (done, M6
   T4).
 - "Real binary and pass-through": `accounts` beside the client
-  subcommands.
+  subcommands (done, M6 T6).
 - "Configuration": `QUOTA_WARN_AT` is the base default, overridden per
   account here; the policy file named (done, M6 T5).
 - "Interactions", cswap: `cswap status --json` `email` (probed with cswap
