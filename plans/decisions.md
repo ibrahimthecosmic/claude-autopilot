@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D6**. Newest first. Grep, never read whole:
+**Max: D8**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,34 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D8 · 2026-12-09 · CI is one minimal job on pushes to main
+
+**Decision.** One workflow, one Linux job (fmt, clippy, tests), on push to
+`main` with docs and plans ignored, `concurrency` cancel and a 15-minute
+timeout. No `pull_request` trigger, no matrix, no musl release build in CI
+(that comes with the tag-only release workflow in M5); rustdoc and
+`cargo deny` stay in the local release lane. **Why.** The user is on GitHub
+Free and this repository is private: Actions minutes are a monthly quota.
+**Rejected.** The first workflow (two jobs: checks plus a musl release
+build, also on pull requests). **Source.** User, 2026-12-09: "github runner
+quota is important, we need to keep the workflows as minimal as possible and
+we should run as less there as possible"; the same rule went into
+agentic-workflow's template.
+
+## D7 · 2026-12-09 · One audited unsafe module for the pty
+
+**Decision.** The workspace lint is `unsafe_code = "deny"` (was `forbid`);
+the single exception is the pty spawn module, `#[allow(unsafe_code)]` on the
+`pre_exec` closure that calls `setsid` and `TIOCSCTTY`, with a SAFETY
+comment, and only async-signal-safe calls after fork. **Why.** The session
+must have the pty as its controlling terminal (job control, `SIGWINCH`,
+`/dev/tty`); std's `pre_exec` is the only way and it is unsafe. One audited
+block keeps the binary small and dependency-free there. **Rejected.**
+`portable-pty` (more dependencies, larger binary for the same few calls);
+`setsid --ctty` from util-linux (an extra process and an external
+dependency at every launch). **Source.** User, 2026-12-09, choosing "One
+audited unsafe" when asked.
 
 ## D6 · 2026-12-09 · Own repository, scaffolded with agentic-workflow
 

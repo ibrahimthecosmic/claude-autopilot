@@ -1,6 +1,6 @@
 # M1 — Pass-through wrapper and probes
 
-Status: In progress · Branch: `m1-passthrough` (open at T2) · Opened 2026-12-09
+Status: In progress · Branch: `m1-passthrough`  · Opened 2026-12-09
 
 ## Goal
 `claude-autopilot` runs the real claude under a pty and is indistinguishable
@@ -16,7 +16,7 @@ line overrides the user's.
 
 ## Tasks
 - [ ] T1 Review `specs/autopilot.md` adversarially (`spec` skill), fix it, set Accepted — done when the index says Accepted.
-- [ ] T2 Spawning under a pty — done when a fake claude (a test binary that echoes args, isatty, window size and exits with a code) sees a tty, its args, the size, and the wrapper exits with its code; touches `claude-autopilot`. Decide first (D-entry, ask the user): the workspace forbids `unsafe`, and making the pty slave the controlling terminal needs `setsid` + `TIOCSCTTY` in `pre_exec` (unsafe). Options: (a) `unsafe_code = "deny"` with one audited `#[allow]` in the pty module; (b) the `portable-pty` crate (safe API, heavier); (c) spawn through util-linux `setsid --ctty`. Leaning (a).
+- [ ] T2 Spawning under a pty — done when a fake claude (a test binary that echoes args, isatty, window size and exits with a code) sees a tty, its args, the size, and the wrapper exits with its code; touches `claude-autopilot`. `unsafe` for `pre_exec`: one audited exception (D7).
 - [ ] T3 Terminal: raw mode with restore on every exit path, `SIGWINCH` resize, forwarded `SIGHUP`/`SIGTERM`, exit status 128+signal — done when tests cover each; touches `claude-autopilot`.
 - [ ] T4 Direct exec for non-interactive invocations and `CLAUDE_AUTOPILOT=off`; real-binary lookup skipping itself — done when tests cover each rule in the spec; touches both crates (the rule is pure: core).
 - [ ] T5 Probe: typing `/compact` into a live session — record the byte sequence and delay that submit it, in a D-entry.

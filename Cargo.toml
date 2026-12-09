@@ -15,7 +15,7 @@ publish = false
 claude-autopilot-core = { path = "crates/claude-autopilot-core" }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"                 # one audited exception: the pty spawn (D7)
 missing_docs = "warn"
 
 # Pedantic as a group; every allowed pedantic lint is listed with its reason.
