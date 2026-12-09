@@ -13,6 +13,7 @@ skill. Template: `specs/TEMPLATE.md`.
 | Spec | Covers | Milestone | Status |
 | ---- | ------ | --------- | ------ |
 | [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Implemented |
+| [accounts.md](accounts.md) | the account policy (ranked, quota and excluded accounts, thresholds per account), switch-back, the policy file and the accounts screen | M6 | Accepted |
 
 Statuses: Draft → Accepted (reviewed, questions resolved; code may start) →
 Implemented (shipped; *Built:* notes record deviations) → Superseded (names
@@ -80,4 +81,5 @@ Each fact below is written in one spec only; others point to it.
 | ---- | ---- |
 | Hook events, control protocol, requests, notices | `specs/autopilot.md` "Design" |
 | Configuration keys and defaults | `specs/autopilot.md` "Configuration" |
+| The policy file's format and the account choice | `specs/accounts.md` |
 | User-facing usage | `README.md` (points to the spec for details) |
