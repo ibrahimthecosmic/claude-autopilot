@@ -13,8 +13,10 @@ limit.
 > Claude is idle, hands the compaction Claude's instructions and types
 > "continue" afterwards, or with `--then wait` waits for a process to exit,
 > a file to appear or a timeout. Past the handoff threshold it tells Claude
-> to hand off. Usage limits and account switching come next; poweroff
-> after that. Ctrl-Z does not suspend the session (known, being worked
+> to hand off. Near a usage limit it compacts, then switches to an
+> account with quota left (`cswap switch`), answering Claude Code's
+> "session belongs to another account" prompt after its own switch, or
+> waits for the reset. Poweroff comes next. Ctrl-Z does not suspend the session (known, being worked
 > on). The design is in [specs/autopilot.md](specs/autopilot.md) and the
 > build order in [plans/roadmap.md](plans/roadmap.md).
 

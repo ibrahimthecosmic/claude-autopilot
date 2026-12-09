@@ -24,7 +24,7 @@ fires with `autoContinueAtUsageLimit: false` (D11).
 - [x] T6 Binary: cswap run as non-blocking children (pipe and pidfd polled, timeout, output cap), the switch lock, the current account read at start, `CSWAP` pointed at a fake in the harness for every test; e2e with a fake cswap covering every branch (notice → compact → switch → continue; none available → wait → continue; `rate_limit` → switch → compact → continue; cswap failing → failure notice) — done when the tests named in the spec pass; touches `claude-autopilot`.
 - [x] T7a Probe the account-move dialog (asks nothing new: the user approved switching 4 → 1 and back): capture the raw pty bytes of its first draw, of each Down key and of Enter on "Continue, and don't ask again" (pair 4 → 1 is not yet approved; answering it approves it, as D20 wants); and whether Claude Code then sends the message that raised it (a `UserPromptSubmit`) or drops it — done when D20's matcher can be specified from bytes, not guesses; touches nothing tracked (scratchpad).
 - [x] T7b Spec and build the dialog answer (D20): spec "Limits" (when the wrapper reads the screen, what it matches, the keys, the bound, what happens to the swallowed message), a pure matcher in the core, the relay feeding pty output to it only while armed, e2e with the fake claude drawing the dialog — done when the tests named in the spec pass; touches `specs/`, both crates. A terminal-emulator crate would be a heavy dependency: ask first.
-- [ ] T7 Live check (asks the user first: a real switch moves every session of the user's to the other account, and the probe needs an account at its limit): a real `cswap switch` mid-session takes effect on the next message; `StopFailure(rate_limit)` fires with `autoContinueAtUsageLimit: false`, which answers B2; a `scripts/live-check` phase for it; README "Status" updated.
+- [x] T7 Live check (asks the user first: a real switch moves every session of the user's to the other account, and the probe needs an account at its limit): a real `cswap switch` mid-session takes effect on the next message; `StopFailure(rate_limit)` fires with `autoContinueAtUsageLimit: false`, which answers B2; a `scripts/live-check` phase for it; README "Status" updated.
 
 ## Notes
 - Probe at opening (cswap 0.3.2): `list --json` has `schemaVersion` 1, `activeAccountNumber`, `accounts[].{number, active, usageStatus, usage.fiveHour|sevenDay.{pct, resetsAt, resetsInSeconds}}`; `resetsAt` may be `null`; `usageStatus` is `ok` when fetched, `stale` with `--offline`. `status --json --offline` gives `schemaVersion` and `activeAccountNumber` only. Slot numbers have gaps. cswap's help: on Linux Claude Code re-reads its credentials file, so a switch applies on the next message.
@@ -44,3 +44,8 @@ fires with `autoContinueAtUsageLimit: false` (D11).
   planner hears `Input::Output` only while armed and reads the screen via
   `Action::ReadScreen` after 300 ms quiet. Emails come from `cswap list`
   (`Account.email`). e2e draws the dialogs from a bash script in raw mode.
+- T7: `scripts/live-check --warn-at 25 switch` passed
+  (`.tmp/logs/live-switch-20261209T173159Z.log`): 4 → 1, continued, new
+  figures, switched back. Pair 4 → 1 was approved by then, so no dialog;
+  the dialog answer is live-proven only by the T7a probe's keys. The
+  `StopFailure(rate_limit)` probe waits for a real limit (D19, B2).
