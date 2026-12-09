@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::harness::{ask, fake_claude, start, start_with};
+use crate::harness::{ask, client, dead_socket, fake_claude, start, start_with, test_dir};
 
 fn status(sock: &str) -> Value {
     let reply = ask(sock, "{\"request\":\"status\"}\n");
@@ -116,6 +116,105 @@ fn log_starts_with_the_header_lines() {
     }
     let log_path = status(&sock)["log"].as_str().expect("log path").to_owned();
     assert!(log_path.starts_with(&w.dir.join("state").display().to_string()));
+    w.send(b"exit\r");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
+
+const STOP: &[u8] = br#"{"hook_event_name":"Stop","session_id":"s1","stop_hook_active":false}"#;
+
+#[test]
+fn hook_without_a_socket_prints_nothing_and_exits_0() {
+    let (out, took) = client(&["hook", "Stop"], &[], STOP);
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(took < Duration::from_secs(1), "took {took:?}");
+    // A socket nobody listens on (a crashed wrapper's file): the same.
+    let dir = test_dir("hook-gone");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let gone = dir.join("1.sock").display().to_string();
+    let (out, _) = client(&["hook", "Stop"], &[("CLAUDE_AUTOPILOT_SOCK", &gone)], STOP);
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn hook_with_a_dead_socket_gives_up_within_3s() {
+    let dir = test_dir("hook-dead");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let sock = dir.join("1.sock");
+    let _hung = dead_socket(&sock);
+    let sock = sock.display().to_string();
+    let (out, took) = client(&["hook", "Stop"], &[("CLAUDE_AUTOPILOT_SOCK", &sock)], STOP);
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        took >= Duration::from_millis(2_900) && took < Duration::from_millis(3_900),
+        "took {took:?}"
+    );
+}
+
+#[test]
+fn client_subcommands_run_inside_a_session() {
+    let fake = fake_claude("inside");
+    let mut w = start(&fake, &[], 24, 80);
+    let _ = w.sock();
+    let exe = env!("CARGO_BIN_EXE_claude-autopilot");
+    // `status` inside the session asks its own wrapper, never a nested claude.
+    w.send(format!("run:'{exe}' status --json\r").as_bytes());
+    w.expect("RAN:");
+    assert!(w.output.contains("\"state\":\"Starting\""), "{}", w.output);
+    assert!(w.output.contains("RAN:0"), "{}", w.output);
+    // A hook with a terminal on stdin prints its usage instead of waiting.
+    w.send(format!("run:'{exe}' hook Stop\r").as_bytes());
+    w.expect("RAN:2");
+    assert!(
+        w.output.contains("usage: claude-autopilot hook"),
+        "{}",
+        w.output
+    );
+    w.send(b"exit\r");
+    assert_eq!(w.exit_code().expect("wait"), 7);
+}
+
+#[test]
+fn status_outside_a_session_asks_every_wrapper() {
+    let fake = fake_claude("status-all");
+    let mut w = start(&fake, &[], 24, 80);
+    let _ = w.sock();
+    let pid = w.child.id();
+    let rt = w.dir.join("run/claude-autopilot");
+    // A crashed wrapper's file is skipped; a hung one is reported.
+    std::fs::write(rt.join("1.sock"), b"").expect("stale file");
+    let _hung = dead_socket(&rt.join("2.sock"));
+    let run = w.dir.join("run").display().to_string();
+    let env = [("XDG_RUNTIME_DIR", run.as_str())];
+
+    let (out, took) = client(&["status"], &env, b"");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("pid {pid}  cwd ")), "{text}");
+    assert!(text.contains("state Starting"), "{text}");
+    assert!(text.contains("pid 2: no reply"), "{text}");
+    assert!(!text.contains("pid 1:"), "{text}");
+    assert!(
+        took < Duration::from_secs(4),
+        "one deadline for all: {took:?}"
+    );
+
+    let (out, _) = client(&["status", "--json"], &env, b"");
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("one JSON reply per line"))
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["pid"], pid);
+
+    let none = w.dir.join("none").display().to_string();
+    let (out, _) = client(&["status"], &[("XDG_RUNTIME_DIR", none.as_str())], b"");
+    assert_eq!(out.status.code(), Some(2));
     w.send(b"exit\r");
     assert_eq!(w.exit_code().expect("wait"), 7);
 }

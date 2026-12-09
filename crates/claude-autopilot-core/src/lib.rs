@@ -12,4 +12,5 @@ pub mod planner;
 pub mod protocol;
 pub mod settings;
 pub mod snapshot;
+pub mod status;
 pub mod utc;

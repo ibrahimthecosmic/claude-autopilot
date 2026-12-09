@@ -32,6 +32,15 @@ pub fn ensure(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
     }
+    check(path)
+}
+
+/// The checks of [`ensure`], on a directory that must exist already: for
+/// clients, which never create it.
+///
+/// # Errors
+/// The reason, for the user.
+pub fn check(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
     let uid = rustix::process::getuid().as_raw();

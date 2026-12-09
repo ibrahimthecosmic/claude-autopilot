@@ -264,3 +264,41 @@ pub fn ask(sock: &str, line: &str) -> String {
         .expect("reply line");
     reply
 }
+
+/// Runs this binary as a client, not on a terminal: `args`, `input` on
+/// stdin, the session's variables removed and then `env` added. Its output
+/// and how long it ran.
+pub fn client(
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: &[u8],
+) -> (std::process::Output, Duration) {
+    let began = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_claude-autopilot"))
+        .args(args)
+        .env_remove("CLAUDE_AUTOPILOT_SOCK")
+        .env_remove("CLAUDE_AUTOPILOT_STATUSLINE")
+        .env_remove("CLAUDE_AUTOPILOT_ACTIVE")
+        .env_remove("CLAUDE_AUTOPILOT")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("client starts");
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let out = child.wait_with_output().expect("client runs");
+    let _ = writer.join();
+    (out, began.elapsed())
+}
+
+/// A socket at `path` that accepts connections into its backlog and never
+/// answers: a hung wrapper.
+pub fn dead_socket(path: &Path) -> std::os::unix::net::UnixListener {
+    let _ = std::fs::remove_file(path);
+    std::os::unix::net::UnixListener::bind(path).expect("bind")
+}

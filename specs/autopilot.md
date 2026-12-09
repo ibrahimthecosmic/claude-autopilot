@@ -174,7 +174,8 @@ and never change the turn state or receive a notice.
 | `PostCompact` | compaction finished | nothing |
 
 Built in stages: from M2 every hook sends its event and prints nothing;
-the agent guide, notices and `Stop` blocking arrive with requests in M3.
+the agent guide, notices and `Stop` blocking arrive with requests in M3
+(until then `request` prints that it is not available and exits 2).
 
 **Agent guide**: a short paragraph: this session runs under
 claude-autopilot; to compact run `claude-autopilot request compact …`
@@ -182,16 +183,18 @@ after writing the handoff; to wait on a long process use `--then wait`;
 poweroff is allowed or not; `claude-autopilot status` shows the state.
 
 **Status line**: `claude-autopilot statusline` reads its stdin to the end
-(the JSON is the **snapshot**), starts the user's own status line command
-with the same bytes on its stdin, sends the snapshot to the wrapper while
-that command runs (so the wrapper never delays the status line), passes the
-command's stdout and stderr through unchanged, and exits with its status
-once both are done; the send is bounded by the client's 3 s, and a
-snapshot over 64 KiB is not sent (the command still runs). A command that
-cannot start prints nothing and exits 0. The command
-runs through the shell Claude Code uses for a `statusLine` command (M2
-probe, recorded as a D-entry), with the inherited cwd and environment, and
-with a parent-death signal so it never outlives the status line process.
+(the JSON is the **snapshot**), hands it to a helper copy of itself
+(`claude-autopilot statusline --send`, output discarded, so it never holds
+Claude Code's pipe open) that sends it within the client's 3 s, then
+replaces itself (`exec`) with the user's own status line command, whose
+stdin holds the same bytes. So the wrapper never delays the status line,
+and the command's stdout, stderr, exit status and signals are exactly its
+own; nothing outlives it but the helper, for at most 3 s. A snapshot over
+64 KiB is not sent (the command still runs). A shell that cannot start
+prints nothing and exits 0. The command runs through the shell Claude Code
+uses for a `statusLine` command (`sh -c` until the M2 probe, recorded as a
+D-entry), with the inherited cwd and environment. Without a user command
+the status line sends the snapshot itself and prints nothing.
 The user's
 `statusLine` (command and its other keys: `padding`, `refreshInterval`,
 `hideVimModeIndicator`) is resolved at start from the settings Claude Code
@@ -308,8 +311,9 @@ hook events).
   directory and prints one block per wrapper (pid, cwd, then the above),
   skipping sockets that refuse the connection (a crashed wrapper's file);
   one that accepts but does not reply within 3 s prints "pid N: no reply";
-  none answering, or the runtime directory refused → exit 2 with the
-  reason. `--json` prints each reply as one JSON line.
+  none answering, or the runtime directory missing or refused → exit 2
+  with the reason. `--json` prints each reply as one JSON line, and the
+  lines about wrappers that did not answer on stderr.
 
 ### Notices (wrapper → Claude)
 
@@ -532,7 +536,8 @@ Tests are named when the milestone that builds them opens.
   `log_starts_with_the_header_lines`,
   `hook_without_a_socket_prints_nothing_and_exits_0`,
   `hook_with_a_dead_socket_gives_up_within_3s`,
-  `client_subcommands_run_inside_a_session`; a stale socket file:
+  `client_subcommands_run_inside_a_session`,
+  `status_outside_a_session_asks_every_wrapper`; a stale socket file:
   `crates/claude-autopilot/src/control.rs` `a_stale_socket_file_is_replaced`
   (the name is the wrapper's pid, which a test cannot know in advance).
 - Status line (M2): `crates/claude-autopilot/tests/it/statusline.rs`:

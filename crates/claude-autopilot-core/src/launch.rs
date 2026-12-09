@@ -1,4 +1,4 @@
-//! The launch rule: whether an invocation runs wrapped under the pty or execs the real claude directly.
+//! The launch rule: whether an invocation runs one of this binary's client subcommands, runs wrapped under the pty or execs the real claude directly.
 //!
 //! Spec: specs/autopilot.md "Real binary and pass-through".
 
@@ -9,6 +9,8 @@ pub enum Launch {
     Wrapped,
     /// Replace this process with the real claude: nothing to drive.
     Direct,
+    /// Run one of this binary's client subcommands ([`CLIENT_SUBCOMMANDS`]).
+    Client,
 }
 
 /// What the launch rule looks at, gathered by the caller.
@@ -42,15 +44,31 @@ pub const SUBCOMMANDS: &[&str] = &[
     "migrate-installer",
 ];
 
+/// This binary's own subcommands: as a first argument they win over a
+/// one-word prompt, inside a session too (hooks run there), D13.
+pub const CLIENT_SUBCOMMANDS: &[&str] = &["hook", "statusline", "status", "request"];
+
 /// Flags that make a run non-interactive or print and exit.
 const DIRECT_FLAGS: &[&str] = &["-p", "--print", "-v", "--version", "-h", "--help"];
 
-/// Decides how to launch: [`Launch::Direct`] for anything that is not an
-/// interactive session on a terminal, inside a wrapped session already, or
-/// when the user switched the wrapper off; [`Launch::Wrapped`] otherwise.
+/// Decides how to launch: [`Launch::Direct`] whenever the user switched
+/// the wrapper off; [`Launch::Client`] for a first argument in
+/// [`CLIENT_SUBCOMMANDS`]; [`Launch::Direct`] for anything that is not an
+/// interactive session on a terminal or runs inside a wrapped session
+/// already; [`Launch::Wrapped`] otherwise.
 #[must_use]
 pub fn decide(inv: &Invocation<'_>) -> Launch {
-    if inv.nested || inv.switch.is_some_and(|v| v.eq_ignore_ascii_case("off")) {
+    if inv.switch.is_some_and(|v| v.eq_ignore_ascii_case("off")) {
+        return Launch::Direct;
+    }
+    if inv
+        .args
+        .first()
+        .is_some_and(|a| CLIENT_SUBCOMMANDS.contains(&a.as_str()))
+    {
+        return Launch::Client;
+    }
+    if inv.nested {
         return Launch::Direct;
     }
     if !inv.stdin_tty || !inv.stdout_tty {
@@ -132,6 +150,26 @@ mod tests {
         let mut inv = tty(&a);
         inv.nested = true;
         assert_eq!(decide(&inv), Launch::Direct);
+    }
+
+    #[test]
+    fn client_subcommands_win_except_when_switched_off() {
+        for c in CLIENT_SUBCOMMANDS {
+            let a = args(&[c, "x"]);
+            let mut inv = tty(&a);
+            assert_eq!(decide(&inv), Launch::Client, "{c}");
+            // Hooks run inside the session, without a terminal.
+            inv.nested = true;
+            inv.stdin_tty = false;
+            assert_eq!(decide(&inv), Launch::Client, "{c} nested");
+            inv.switch = Some("off");
+            assert_eq!(decide(&inv), Launch::Direct, "{c} off");
+        }
+        // Only as the first argument: later it is a prompt or a value.
+        assert_eq!(
+            decide(&tty(&args(&["--resume", "status"]))),
+            Launch::Wrapped
+        );
     }
 
     #[test]
