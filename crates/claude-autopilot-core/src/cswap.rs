@@ -24,6 +24,9 @@ pub struct Usage {
 pub struct Account {
     /// Its slot number, what `cswap switch` takes.
     pub number: u64,
+    /// Its login's email, to recognise it in Claude Code's account-move
+    /// dialog; `None` when missing (the dialog then goes unanswered).
+    pub email: Option<String>,
     /// Whether `usageStatus` is `ok` (fetched now, not cached or failed).
     pub usage_ok: bool,
     /// The 5-hour window.
@@ -117,6 +120,7 @@ fn account(v: &Value) -> Result<Account, String> {
     };
     Ok(Account {
         number,
+        email: v.get("email").and_then(Value::as_str).map(str::to_owned),
         usage_ok: status == "ok",
         five_hour: window("fiveHour")?,
         seven_day: window("sevenDay")?,

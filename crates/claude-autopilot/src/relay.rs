@@ -84,6 +84,9 @@ fn relay(
     let stdin = rustix::stdio::stdin();
     let mut stdout = io::stdout().lock();
     rustix::io::ioctl_fionbio(&pty.master, true)?;
+    if let (Some(c), Some(ws)) = (control.as_deref_mut(), term::size()) {
+        c.on_resize(ws.ws_row, ws.ws_col);
+    }
 
     let status = loop {
         let control_fds = control.as_ref().map(|c| c.poll_fds()).unwrap_or_default();
@@ -118,7 +121,7 @@ fn relay(
             c.on_ready(&ready[control_at..]);
         }
 
-        if ready[0] && !copy_out(&pty.master, &mut buf, &mut stdout)? {
+        if ready[0] && !copy_out(&pty.master, &mut buf, &mut stdout, control.as_deref_mut())? {
             // The slave side closed: the session is gone or going.
             break wait_exit(pid)?;
         }
@@ -147,11 +150,15 @@ fn relay(
             }
             drain(rx);
             match *sig {
-                signal_hook::consts::SIGWINCH => resize(pty),
+                signal_hook::consts::SIGWINCH => {
+                    if let (Some(ws), Some(c)) = (resize(pty), control.as_deref_mut()) {
+                        c.on_resize(ws.ws_row, ws.ws_col);
+                    }
+                }
                 signal_hook::consts::SIGCHLD => {
                     if let Some(st) = reap(pid, &mut raw, pty)? {
                         // Flush what the session wrote before it exited.
-                        while copy_out(&pty.master, &mut buf, &mut stdout)? {}
+                        while copy_out(&pty.master, &mut buf, &mut stdout, None)? {}
                         drop(raw.take());
                         return Ok(st);
                     }
@@ -167,15 +174,23 @@ fn relay(
     Ok(status)
 }
 
-/// Copies available session output to the terminal; false once the slave
-/// side is closed (EIO on Linux).
-fn copy_out(master: &impl AsFd, buf: &mut [u8], out: &mut impl Write) -> io::Result<bool> {
+/// Copies available session output to the terminal, and to the control
+/// channel's screen; false once the slave side is closed (EIO on Linux).
+fn copy_out(
+    master: &impl AsFd,
+    buf: &mut [u8],
+    out: &mut impl Write,
+    mut control: Option<&mut Control>,
+) -> io::Result<bool> {
     loop {
         match rustix::io::read(master, &mut *buf) {
             Ok(0) | Err(rustix::io::Errno::IO) => return Ok(false),
             Ok(n) => {
                 out.write_all(&buf[..n])?;
                 out.flush()?;
+                if let Some(c) = control.as_deref_mut() {
+                    c.on_output(&buf[..n]);
+                }
             }
             Err(rustix::io::Errno::AGAIN) => return Ok(true),
             Err(rustix::io::Errno::INTR) => {}
@@ -207,10 +222,10 @@ fn drain(rx: &UnixStream) {
 
 /// Gives the pty the terminal's current size; the kernel then sends the
 /// session `SIGWINCH`.
-fn resize(pty: &Pty) {
-    if let Some(ws) = term::size() {
-        let _ = rustix::termios::tcsetwinsize(&pty.master, ws);
-    }
+fn resize(pty: &Pty) -> Option<rustix::termios::Winsize> {
+    let ws = term::size()?;
+    let _ = rustix::termios::tcsetwinsize(&pty.master, ws);
+    Some(ws)
 }
 
 /// Handles a `SIGCHLD`: the session exited (its status), or stopped (Ctrl-Z

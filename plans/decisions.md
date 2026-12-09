@@ -31,6 +31,15 @@ undocumented file); switching only between sessions (drops most of M4).
 pty capture in `$TMPDIR/claude-autopilot-live/pty.out`); user,
 2026-12-09: "Wrapper answers it (Recommended)".
 
+*Probed (M4 T7a, 2026-12-09).* Confirming that option opens a second
+dialog, "Continue this session as <B>?" (Continue; Go Back, selected
+first); after it Claude Code sends the held message itself. Each key
+redraws only changed cells, so the wrapper keeps a screen grid fed all
+output (own code, no terminal-emulator crate: the subset Claude Code's
+renderer uses is small, and a mismatch fails safe). The dialog's "Started
+as" is matched against every account the wrapper saw the session on,
+since after a second switch it may still name the first.
+
 ## D19 · 2026-12-09 · The rate-limit probe waits for a real limit
 
 **Decision.** M4 closes without the exit gate's probe that

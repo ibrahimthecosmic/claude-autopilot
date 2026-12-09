@@ -14,7 +14,12 @@ fn iso(t: i64) -> String {
 }
 
 /// A `cswap list --json` account: slot, `usageStatus`, (5h pct, reset), (7d pct, reset).
-fn acct(n: u64, status: &str, five: (f64, Option<i64>), seven: (f64, Option<i64>)) -> Value {
+pub(crate) fn acct(
+    n: u64,
+    status: &str,
+    five: (f64, Option<i64>),
+    seven: (f64, Option<i64>),
+) -> Value {
     let w = |(p, r): (f64, Option<i64>)| json!({"label": "x", "pct": p, "resetsAt": r.map(iso)});
     json!({"number": n, "email": "x", "active": false, "usageStatus": status,
            "usage": {"fiveHour": w(five), "sevenDay": w(seven)}})
@@ -223,7 +228,7 @@ use crate::support::{compact, ev, idle, logs, printed, request};
 const T: Duration = Duration::from_secs(200);
 
 /// A snapshot of session `s`: prompt id, 5-hour and 7-day percentages.
-fn usage(
+pub(crate) fn usage(
     p: &mut Planner,
     prompt: &str,
     five: f64,
@@ -374,17 +379,17 @@ use claude_autopilot_core::request::Compact;
 use crate::support::{timer, written};
 
 /// A planner on account 4 with a 5-hour window at 95%, and what it typed.
-struct Run {
-    p: Planner,
-    now: Duration,
+pub(crate) struct Run {
+    pub(crate) p: Planner,
+    pub(crate) now: Duration,
     typed: Vec<u8>,
     /// How much of `typed` the last `idle` reported.
     mark: usize,
-    actions: Vec<Action>,
+    pub(crate) actions: Vec<Action>,
 }
 
 impl Run {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut p = account_planner(4);
         usage(&mut p, "p1", 95.0, 10.0, T);
         Run::on(p)
@@ -400,14 +405,14 @@ impl Run {
         }
     }
 
-    fn feed(&mut self, input: Input) -> Vec<Action> {
+    pub(crate) fn feed(&mut self, input: Input) -> Vec<Action> {
         let a = self.p.on_event(input, self.now);
         self.typed.extend(written(&a));
         self.actions.extend(a.clone());
         a
     }
 
-    fn after(&mut self, d: Duration) -> &mut Self {
+    pub(crate) fn after(&mut self, d: Duration) -> &mut Self {
         self.now += d;
         self
     }
@@ -417,7 +422,7 @@ impl Run {
     }
 
     /// Runs `c` through its `/compact` to `PostCompact`; returns the actions of the end.
-    fn compact(&mut self, c: Compact) -> Vec<Action> {
+    pub(crate) fn compact(&mut self, c: Compact) -> Vec<Action> {
         self.feed(Input::Request(Request::Compact(c)));
         self.after(Duration::from_millis(500))
             .feed(Input::Timer(Timer::Enter));
@@ -435,7 +440,7 @@ impl Run {
 
     /// Settles to Idle and lets the typing rules pass; returns what was
     /// typed since the last call (by the inputs fed in between too).
-    fn idle(&mut self) -> String {
+    pub(crate) fn idle(&mut self) -> String {
         self.after(SETTLE).feed(Input::Timer(Timer::Settle));
         self.feed(Input::Timer(Timer::Type));
         self.after(Duration::from_millis(500))
@@ -471,21 +476,21 @@ impl Run {
         self.after(SETTLE).feed(Input::Timer(Timer::Settle));
     }
 
-    fn cswap(&mut self, cmd: Cswap, out: Result<String, String>) -> Vec<Action> {
+    pub(crate) fn cswap(&mut self, cmd: Cswap, out: Result<String, String>) -> Vec<Action> {
         self.feed(Input::Cswap(cmd, out))
     }
 
-    fn status(&mut self, n: u64) -> Vec<Action> {
+    pub(crate) fn status(&mut self, n: u64) -> Vec<Action> {
         let out = json!({"schemaVersion": 1, "activeAccountNumber": n}).to_string();
         self.cswap(Cswap::Status, Ok(out))
     }
 
-    fn list(&mut self, accounts: &[Value]) -> Vec<Action> {
+    pub(crate) fn list(&mut self, accounts: &[Value]) -> Vec<Action> {
         let out = json!({"schemaVersion": 1, "activeAccountNumber": 4, "accounts": accounts});
         self.cswap(Cswap::List, Ok(out.to_string()))
     }
 
-    fn failures(&self) -> Vec<String> {
+    pub(crate) fn failures(&self) -> Vec<String> {
         self.p.failures().into_iter().map(str::to_owned).collect()
     }
 }

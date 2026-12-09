@@ -13,6 +13,7 @@ pub mod launch;
 pub mod planner;
 pub mod protocol;
 pub mod request;
+pub mod screen;
 pub mod settings;
 pub mod snapshot;
 pub mod status;

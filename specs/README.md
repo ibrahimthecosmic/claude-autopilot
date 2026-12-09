@@ -65,6 +65,8 @@ alike: one term, one meaning.
 | window | a usage limit period: `five_hour` or `seven_day` |
 | exhausted / available | an account with a window at or above / all windows below `QUOTA_WARN_AT` |
 | available-at | when an exhausted account's limiting windows all reset |
+| account-move dialog | Claude Code's two prompts after an account change, answered by the wrapper only after its own switch |
+| screen | the wrapper's grid of the session's terminal cells, fed every output byte |
 | continue message | the text typed after compaction so Claude resumes |
 | wait condition | a pid exit, a file appearing or a timeout that wakes a waiting session |
 | guard | the `IDLE_GUARD` rule (I2) |

@@ -472,6 +472,53 @@ continue message, and on a limit failure):
   sessions move too; each notices it at its next account check.
 - `request cancel` also ends a limit wait (the continue is not typed).
 
+**The account-move dialog** (D20). After a switch, Claude Code (2.1.340)
+meets the next submitted message, unless the pair is approved in
+`~/.claude.json`, with two dialogs; the message waits behind them and is
+sent by Claude Code once they are answered (no retype):
+
+1. "This session belongs to another account": "Started as <A>",
+   "Logged in as <B> (<org>)", options *Exit Claude Code* (selected
+   first), *Change login*, *Copy to <B> (<org>) and continue*,
+   *Continue, and don't ask again for <A> → <B> (<org>)*; "Enter to
+   confirm · Esc to exit".
+2. "Continue this session as <B> (<org>)?", options *Continue*, *Go
+   Back* (selected first); "Enter to confirm · Esc to cancel".
+
+The selection is the option row that starts with `❯`; Down (`ESC [ B`)
+and Up (`ESC [ A`) move it.
+
+- **Screen.** Claude Code redraws only the cells that change, so the
+  dialog's text exists only on a screen grid: the wrapper keeps one,
+  fed every byte of the session's output for the whole session (cost
+  follows output, none when idle: I6) and resized with the pty. It
+  models what a full-screen renderer uses: printable characters (wide
+  ones take two cells), CR, LF, BS, TAB, cursor moves (`CUP`, `HVP`,
+  `CHA`, `VPA`, `CUU`, `CUD`, `CUF`, `CUB`, `CNL`, `CPL`), erases (`EL`,
+  `ED`, `ECH`), save and restore cursor, the alternate screen (cleared on
+  entry and exit), index and reverse index; every other sequence is
+  skipped.
+- **Armed** from a switch the wrapper made until the next
+  `UserPromptSubmit`, a user key, a failure, or 60 s after the dialog was
+  first seen. Unarmed, the screen is never read (I1): a dialog after the
+  user's own switch is the user's.
+- While armed, each output burst moves a 300 ms quiet timer; when it
+  fires, the screen is read. Text is matched with all whitespace removed
+  (a narrow terminal wraps rows). **Accounts**: <B> must be the email of
+  the account just switched to, and <A> the email of an account this
+  wrapper has seen the session on (the email of each account comes from
+  the check's `cswap list`).
+- Dialog 1, its pair as above → the selection on *Continue, and don't
+  ask again* → Enter; else Down. Dialog 2 naming <B> → the selection on
+  *Continue* → Enter; else Up. Each key is logged before it is written
+  (I3); a user key disarms, so none follows one (I2). The typed message's
+  reaction deadline (30 s) restarts with each key.
+- Bounds: 3 Downs on dialog 1, 1 Up on dialog 2; one Enter each.
+- **Failure** (failure notice, nothing more typed, disarmed; I5): a
+  dialog title whose accounts do not match, a bound passed, or no
+  `UserPromptSubmit` 60 s after the dialog was first seen. Esc is never
+  written (dialog 1 exits on it), and Enter only on the two options above.
+
 **Limit hit without a handoff** (`StopFailure` with `error: rate_limit`):
 compaction itself needs quota, so the order is: account check (switch, or
 wait for the reset), then type `/compact` (the pending request's
@@ -594,8 +641,9 @@ M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
 - cswap: `cswap list --json` (schemaVersion 1: `accounts[].number`,
   `active`, `usageStatus`, `usage.fiveHour|sevenDay.{pct,resetsAt}`),
   `cswap status --json --offline`, `cswap switch <n>`, which takes effect on
-  the next message without a restart (the user's observation; re-checked
-  live in M4).
+  the next message without a restart, behind the account-move dialog for
+  a pair not yet approved ("Limits"; probed live with Claude Code 2.1.340
+  in M4).
 - agentic-workflow projects: `context-watch.sh` stays silent under
   `CLAUDE_AUTOPILOT_SOCK` (the wrapper owns the context notice); the
   `handoff` skill runs `claude-autopilot request compact` instead of
@@ -715,7 +763,19 @@ Tests are named when the milestone that builds them opens.
   `quota_notice_then_compact_switch_continue`,
   `no_account_left_waits_for_the_reset_then_continues`,
   `rate_limit_then_switch_compact_continue`,
-  `cswap_failing_gives_a_failure_notice`.
+  `cswap_failing_gives_a_failure_notice`. The account-move dialog: the
+  screen grid, `crates/claude-autopilot-core/src/screen.rs`
+  `a_diffed_redraw_keeps_unchanged_cells`, `wide_characters_take_two_cells`,
+  `the_alternate_screen_is_cleared`; the planner,
+  `crates/claude-autopilot-core/tests/it/dialog.rs`
+  `both_dialogs_are_answered_after_the_wrappers_switch`,
+  `a_dialog_naming_other_accounts_is_a_failure_and_no_key`,
+  `the_screen_is_not_read_unless_armed`,
+  `a_user_key_leaves_the_dialog_to_the_user`,
+  `a_selection_that_does_not_reach_continue_is_a_failure`,
+  `no_submit_60_s_after_the_dialog_is_a_failure`; end to end,
+  `crates/claude-autopilot/tests/it/limits.rs`
+  `a_switch_answers_the_account_move_dialog`.
 - Poweroff: refused without the opt-in; only after Idle + delay with all
   conditions; postponed by activity; dropped on exit.
 - Idle wrapper: 0% CPU over 60 s, RSS < 5 MB.

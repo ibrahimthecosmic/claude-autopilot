@@ -163,6 +163,17 @@ impl Planner {
         });
     }
 
+    /// A key answered the account-move dialog: the typed message's
+    /// reaction deadline starts again.
+    pub(super) fn extend_reaction(&mut self, now: Duration, out: &mut Vec<Action>) {
+        if let Some(a) = &mut self.awaiting
+            && matches!(a.what, What::Message(_))
+        {
+            a.until = now + MESSAGE_REACTION;
+            out.push(Action::SetTimer(Timer::Reaction, a.until));
+        }
+    }
+
     /// A typed command that got no reaction in time: logged, noticed,
     /// dropped, never typed again (D16).
     pub(super) fn on_reaction_deadline(&mut self, now: Duration, out: &mut Vec<Action>) {

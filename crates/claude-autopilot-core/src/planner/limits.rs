@@ -77,6 +77,10 @@ pub(super) struct Limits {
     /// The account the wrapper switched away from, until a turn completes
     /// on the new one.
     pub(super) switched_from: Option<u64>,
+    /// Each account's email, from the last `cswap list`.
+    pub(super) emails: std::collections::BTreeMap<u64, String>,
+    /// Every account this session has been seen on.
+    pub(super) seen: BTreeSet<u64>,
 }
 
 impl Default for Limits {
@@ -93,6 +97,8 @@ impl Default for Limits {
             cycles: 0,
             stopped: false,
             switched_from: None,
+            emails: std::collections::BTreeMap::new(),
+            seen: BTreeSet::new(),
         }
     }
 }
@@ -158,6 +164,7 @@ impl Planner {
             }
         }
         self.limits.account = Some(n);
+        self.limits.seen.insert(n);
     }
 
     /// The account is now `n`: snapshots count again once the new account
@@ -166,6 +173,7 @@ impl Planner {
         self.clear_notice(Kind::Quota, "the account changed", out);
         let l = &mut self.limits;
         l.account = Some(n);
+        l.seen.insert(n);
         // The failure was the old account's.
         l.rate_limited = false;
         l.counting = Counting::AfterSwitch {

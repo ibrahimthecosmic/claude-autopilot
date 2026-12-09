@@ -20,6 +20,7 @@ use claude_autopilot_core::config::{self, Config};
 use claude_autopilot_core::keys;
 use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer, Watch};
 use claude_autopilot_core::protocol::{Event, MAX_LINE, Message, Reply, Request};
+use claude_autopilot_core::screen::Screen;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
 use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
@@ -92,6 +93,8 @@ pub struct Control {
     /// The cswap command running, at most one (the planner waits for each).
     running: Option<Running>,
     lock: SwitchLock,
+    /// The session's terminal cells, for the account-move dialog.
+    screen: Screen,
     cwd: String,
     settings_file: Option<PathBuf>,
 }
@@ -165,6 +168,7 @@ impl Control {
                     cswap,
                     running: None,
                     lock: SwitchLock::new(&dir),
+                    screen: Screen::new(24, 80),
                     cwd,
                     settings_file: None,
                 };
@@ -291,6 +295,20 @@ impl Control {
         } else if k.other {
             self.apply(Input::Key(Key::Other));
         }
+    }
+
+    /// The session wrote `bytes`: the screen takes every byte, the planner
+    /// hears of it only while it reads the screen.
+    pub fn on_output(&mut self, bytes: &[u8]) {
+        self.screen.feed(bytes);
+        if self.planner.reads_screen() {
+            self.apply(Input::Output);
+        }
+    }
+
+    /// The terminal's new size, for the screen.
+    pub fn on_resize(&mut self, rows: u16, cols: u16) {
+        self.screen.resize(rows, cols);
     }
 
     /// What the planner typed since the last call, already logged (I3).
@@ -469,6 +487,7 @@ impl Control {
                     self.lock.release();
                     self.log.line("switch lock released");
                 }
+                Action::ReadScreen => later.push(Input::Screen(self.screen.text())),
             }
         }
         if rearm {

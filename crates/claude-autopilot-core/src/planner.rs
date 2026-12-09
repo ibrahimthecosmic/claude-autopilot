@@ -4,11 +4,13 @@
 //! arbitrary origin, as the wrapper reads it), and timers are actions the
 //! wrapper arms and feeds back as [`Input::Timer`].
 //! Typing and the compaction flow live in `typing`, notices in `notices`,
-//! waits in `waits`, usage limits in `limits`.
+//! waits in `waits`, usage limits in `limits`, the account-move dialog in
+//! `dialog`.
 //! Spec: specs/autopilot.md "Turn state", "Requests (Claude → wrapper)",
 //! "Planner (core, pure)".
 
 mod check;
+mod dialog;
 mod failures;
 mod limits;
 mod notices;
@@ -16,6 +18,7 @@ mod typing;
 mod waits;
 
 pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
+pub use dialog::{DIALOG_CAP, DOWNS_MAX, QUIET, UPS_MAX};
 pub use failures::{RETRY_DELAYS, retry_message};
 pub use limits::Cswap;
 pub use notices::{AGENT_GUIDE, NOTICE_GAP, NOTICE_MAX};
@@ -91,6 +94,10 @@ pub enum Timer {
     Lock,
     /// Retry a turn that failed on a transient error.
     Retry,
+    /// Session output has been quiet long enough: read the screen.
+    Screen,
+    /// The account-move dialog has been showing too long.
+    Dialog,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -128,6 +135,11 @@ pub enum Input {
     Cswap(Cswap, Result<String, String>),
     /// The answer to [`Action::Lock`]: whether the switch lock was taken.
     Locked(bool),
+    /// The session wrote to the terminal; sent only while
+    /// [`Planner::reads_screen`].
+    Output,
+    /// The screen's rows: the answer to [`Action::ReadScreen`].
+    Screen(Vec<String>),
 }
 
 /// What the planner asks the wrapper to do.
@@ -152,6 +164,8 @@ pub enum Action {
     Lock,
     /// Release the switch lock.
     Unlock,
+    /// Read the screen; its rows come back as [`Input::Screen`].
+    ReadScreen,
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -194,6 +208,7 @@ pub struct Planner {
     wait: Option<waits::Wait>,
     limits: limits::Limits,
     retry: failures::Retry,
+    dialog: Option<dialog::Armed>,
 }
 
 impl Default for Planner {
@@ -244,6 +259,7 @@ impl Planner {
             wait: None,
             limits: limits::Limits::default(),
             retry: failures::Retry::default(),
+            dialog: None,
         }
     }
 
@@ -289,6 +305,7 @@ impl Planner {
             Input::Snapshot(s) => self.on_snapshot(s, now, &mut out),
             Input::Key(k) => {
                 self.last_key_at = Some(now);
+                self.disarm_dialog("a key from the user", &mut out);
                 match k {
                     Key::Interrupt if self.state == TurnState::Busy => {
                         self.settle(now, "interrupt key", &mut out);
@@ -330,6 +347,10 @@ impl Planner {
             Input::Locked(taken) => self.on_locked(taken, now, &mut out),
             Input::Timer(Timer::Lock) => self.on_lock_timer(&mut out),
             Input::Timer(Timer::Retry) => self.on_retry_timer(now, &mut out),
+            Input::Output => self.on_output(now, &mut out),
+            Input::Timer(Timer::Screen) => self.on_screen_timer(&mut out),
+            Input::Timer(Timer::Dialog) => self.on_dialog_timer(now, &mut out),
+            Input::Screen(rows) => self.on_screen(&rows, now, &mut out),
         }
         self.try_type(now, &mut out);
         out
@@ -464,6 +485,7 @@ impl Planner {
         match &h.kind {
             HookKind::UserPromptSubmit { prompt, .. } => {
                 self.line_dirty = false;
+                self.disarm_dialog("a message was submitted", out);
                 self.on_prompt(prompt, out);
             }
             HookKind::SessionStart {

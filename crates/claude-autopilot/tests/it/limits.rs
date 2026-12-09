@@ -268,3 +268,99 @@ fn cswap_failing_gives_a_failure_notice() {
     );
     s.exit();
 }
+
+/// Claude Code's account-move dialogs, drawn as its renderer does (cursor
+/// moves, and only the changed cells on a key), in raw mode. Echoes and
+/// runs each line like the fake claude until the continue message, which it holds
+/// behind the dialogs and prints as `SUBMITTED:` once both are answered.
+/// Any other key exits 9.
+const DIALOG: &str = r#"#!/usr/bin/env bash
+old=$1 new=$2
+echo "DIALOG-READY"
+while IFS= read -r line; do
+  echo "GOT:$line"
+  case $line in
+    "Autopilot: compaction done"*) break ;;
+    run:*) eval "${line#run:}"; echo "RAN:$?" ;;
+  esac
+done
+stty -icanon -echo min 1 time 0
+key() { IFS= read -rsn1 k; if [ "$k" = $'\e' ]; then IFS= read -rsn2 r; k="ESC$r"; fi; }
+printf '\e[2J\e[3;3HThis session belongs to another account'
+printf '\e[5;3HStarted as    %s\e[6;3HLogged in as  %s (Org)' "$old" "$new"
+opts=("Exit Claude Code" "Change login" "Copy to $new (Org) and continue"
+      "Continue, and don't ask again for $old → $new (Org)")
+for i in 0 1 2 3; do printf '\e[%d;5H%s' $((8 + i)) "${opts[$i]}"; done
+printf '\e[14;3HEnter to confirm · Esc to exit\e[8;3H❯'
+sel=0
+while key; do
+  case $k in
+    'ESC[B') printf '\e[%d;3H \e[%d;3H❯' $((8 + sel)) $((9 + sel)); sel=$((sel + 1)) ;;
+    '') [ $sel -eq 3 ] && break; echo "WRONG:$sel"; exit 9 ;;
+    *) echo "KEY:$k"; exit 9 ;;
+  esac
+done
+printf '\e[2J\e[3;3HContinue this session as %s (Org)?' "$new"
+printf '\e[5;5HContinue\e[6;5HGo Back\e[8;3HEnter to confirm · Esc to cancel\e[6;3H❯'
+sel=1
+while key; do
+  case $k in
+    'ESC[A') printf '\e[6;3H \e[5;3H❯'; sel=0 ;;
+    '') [ $sel -eq 0 ] && break; echo "WRONG2"; exit 9 ;;
+    *) echo "KEY2:$k"; exit 9 ;;
+  esac
+done
+stty icanon echo
+printf '\e[2J\e[H'
+echo "SUBMITTED:$line"
+"#;
+
+#[test]
+fn a_switch_answers_the_account_move_dialog() {
+    let reset = now() + 3600;
+    let mut a1 = account(1, 10.0, reset);
+    a1["email"] = json!("one@example.com");
+    let mut a4 = account(4, 95.0, reset);
+    a4["email"] = json!("four@example.com");
+    let c = Cswap::new("e2e-dialog", 4, &[a1, a4]);
+    let mut s = session("e2e-dialog", &c, &[]);
+    let script = s.w.dir.join("dialog.sh");
+    std::fs::write(&script, DIALOG).expect("test dir");
+    s.w.send(
+        format!(
+            "run:bash {} four@example.com one@example.com\r",
+            script.display()
+        )
+        .as_bytes(),
+    );
+    s.w.expect("DIALOG-READY");
+    snapshot(&mut s, "p1", 95.0, reset);
+    turn(&mut s, "more work");
+    wait_state(&s, "Idle");
+    let instructions = "Keep: the DIALOGMARK task";
+    request(&s, &[], instructions);
+    compaction(&mut s, instructions);
+    wait_call(&c, &s, "switch 1");
+    let cont = "Autopilot: compaction done. Continue the task.";
+    s.w.expect(&format!("SUBMITTED:{cont}"));
+    // Claude Code submits the held message.
+    turn(&mut s, cont);
+    let log = s.w.log();
+    for line in [
+        "account-move dialog shown",
+        "account-move dialog: Down",
+        "account-move dialog: Enter on \"Continue, and don't ask again\"",
+        "account-move dialog: Up",
+        "account-move dialog: Enter on \"Continue\"",
+    ] {
+        assert!(log.contains(line), "{line:?} missing:\n{log}");
+    }
+    assert_eq!(log.matches("account-move dialog: Down").count(), 3, "{log}");
+    assert!(
+        s.status()["notices"].as_array().expect("array").is_empty(),
+        "{}",
+        s.status()
+    );
+    wait_state(&s, "Idle");
+    s.exit();
+}

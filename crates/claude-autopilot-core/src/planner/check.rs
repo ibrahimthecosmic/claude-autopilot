@@ -183,7 +183,14 @@ impl Planner {
                 }
             }
             (Step::List, Cswap::List) => match result.and_then(|t| cswap::read_list(&t)) {
-                Ok(list) => self.decide(&list, now, out),
+                Ok(list) => {
+                    self.limits.emails = list
+                        .accounts
+                        .iter()
+                        .filter_map(|a| Some((a.number, a.email.clone()?)))
+                        .collect();
+                    self.decide(&list, now, out);
+                }
                 Err(why) => self.end_check(Some(&format!("cswap list failed: {why}")), out),
             },
             (Step::Switch { to, until }, Cswap::Switch(n)) if n == to => match result {
@@ -197,6 +204,7 @@ impl Planner {
                     let back = self.limits.check.as_ref().and_then(|c| c.forced).is_some();
                     self.limits.switched_from = if back { None } else { from };
                     self.switched_to(to, out);
+                    self.arm_dialog(to);
                     if let Some(until) = until {
                         self.start_limit_wait(until, now, out);
                     }
