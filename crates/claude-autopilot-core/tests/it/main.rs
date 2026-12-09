@@ -6,6 +6,7 @@ mod dialog;
 mod launch;
 mod limits;
 mod notices;
+mod poweroff;
 mod planner;
 mod request;
 mod settings;

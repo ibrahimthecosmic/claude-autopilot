@@ -5,6 +5,7 @@ mod compaction;
 mod harness;
 mod limits;
 mod passthrough;
+mod poweroff;
 mod request;
 mod session;
 mod settings;
