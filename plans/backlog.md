@@ -51,6 +51,15 @@ session's transcript (`transcript_path`) after the deadline; if its last
 user entry is older than the typing and does not hold the text, retype
 once. Needs a probe of the transcript format first; retype only on a
 positive "not received", never on a parse failure.
+**Probe (2026-12-10, real transcripts):** a typed message is written
+as a `type:"user"` entry when it is submitted, in order. A `/compact`
+entry (`<command-name>/compact</command-name>`) carries its typing time
+but is written only after compaction ends (after the
+`isCompactSummary` entry; one took 76 s). So at the 60 s deadline a
+`/compact` that arrived but whose `PreCompact` hook report was lost
+looks the same as a lost one: the transcript proves "not received"
+for messages only, never for `/compact`. The file also holds
+undocumented entry types (`data-flow-records`, `api-request-blob`).
 
 ### B4 · The wrapper answering the account-move dialog, live
 
