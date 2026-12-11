@@ -1,6 +1,6 @@
 # M7 — Weekly threshold
 
-Status: In progress · Branch: `m7-weekly-threshold` · Opened 2026-12-11
+Status: Done 2026-12-11 · Branch: `m7-weekly-threshold` (merged) · Opened 2026-12-11
 
 ## Goal
 A threshold for the weekly (7-day) window set apart from the 5-hour one:
@@ -25,10 +25,17 @@ test.
 - [x] T2 Accounts screen and `--list`: the weekly threshold shown, `w` /
   `W` keys, README — done when `screen_sets_a_weekly_threshold` and the
   list test pass; touches `claude-autopilot-core`, `claude-autopilot`
-- [ ] T3 Close: `scripts/check --all`, specs index, state.
+- [x] T3 Close: `scripts/check --all`, specs index, state.
 
 ## Notes
 - Resolution of an account's weekly threshold: its line's `weekly=`,
   then its `warn=`; the `default` line's `weekly=`, then its `warn=`;
   `QUOTA_WEEKLY_WARN_AT`, then `QUOTA_WARN_AT`. The 5-hour one: as
   before, ignoring every `weekly`.
+
+## Outcome
+`QUOTA_WEEKLY_WARN_AT`, `weekly=N` on account and `default` lines, `w` /
+`W` on the accounts screen; each window judged against its own threshold
+everywhere (D26). Gate: `scripts/check --all` green, 218 tests
+(`.tmp/logs/check-all-20261211T055612Z.log`). Not released: waits on the
+user.
