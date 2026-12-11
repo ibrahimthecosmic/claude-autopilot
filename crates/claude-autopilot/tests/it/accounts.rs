@@ -205,6 +205,64 @@ fn screen_edits_and_saves() {
 }
 
 #[test]
+fn screen_sets_a_weekly_threshold() {
+    let reset = now() + 3600;
+    let c = Cswap::new(
+        "screen-weekly",
+        2,
+        &[
+            account(1, 10.0, reset),
+            account(2, 20.0, reset),
+            account(3, 30.0, reset),
+        ],
+    );
+    let mut w = screen("screen-weekly", &c);
+    // a1's weekly 97; the default weekly 95; save; quit.
+    w.send(b"w97\r");
+    w.send(b"W95\r");
+    w.expect("weekly 95%");
+    w.send(b"s");
+    w.expect("saved; running sessions apply it");
+    w.send(b"q");
+    assert_eq!(w.exit_code().expect("exits"), 0, "{}", w.output);
+    let file = w.dir.join("xdg-config/claude-autopilot/accounts");
+    let text = std::fs::read_to_string(&file).expect("saved");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        ["default weekly=95", "a1@x quota weekly=97"],
+        "{text}"
+    );
+    assert!(cooked(&w));
+}
+
+#[test]
+fn list_shows_weekly_thresholds() {
+    let reset = now() + 3600;
+    let c = Cswap::new(
+        "list-weekly",
+        2,
+        &[account(1, 10.0, reset), account(2, 20.0, reset)],
+    );
+    let home = policy_home("list-weekly", "default weekly=95\na1@x quota warn=80\n");
+    let (code, text) = list(&home, &c.bin());
+    assert_eq!(code, 0, "{text}");
+    let row = |email: &str| -> Vec<&str> {
+        text.lines()
+            .find(|l| l.contains(email))
+            .unwrap_or_else(|| panic!("{email} in {text}"))
+            .split_whitespace()
+            .collect()
+    };
+    assert!(row("a1@x").contains(&"80"), "warn covers both: {text}");
+    assert!(row("a2@x").contains(&"90/95*"), "{text}");
+    assert!(
+        text.contains("default threshold 90%, weekly 95% (policy file)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn screen_restores_the_terminal() {
     let reset = now() + 3600;
     let c = Cswap::new(

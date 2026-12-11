@@ -191,7 +191,8 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   policy file's accounts only, the usage columns empty, and the error on
   the status row.
 - **`--list`**: no screen; prints one line per account (rank or mode,
-  slot, email, 5-hour and 7-day percent and reset, threshold, active)
+  slot, email, 5-hour and 7-day percent and reset, threshold as the
+  screen's column, active)
   and, last, the policy file's state (path, valid / rejected and why /
   none). Exit 0; 1 when cswap failed or the file is invalid. For Claude
   and scripts; needs no terminal.
@@ -201,9 +202,11 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   `off`, then lines whose email cswap does not have (dimmed, "not in
   cswap"). Columns: rank/mode, slot, email (cut with `…` to fit), 5-hour
   and 7-day percent with reset (local time), threshold (`90` for its own,
-  `90*` for the default), `●` on the active account. A header row with
-  the default threshold and its source (`file`, `QUOTA_WARN_AT`, or
-  `built-in`); a status row; a key row.
+  `90*` for the default; `80/95` when the 7-day one differs from the
+  5-hour one), `●` on the active account. A header row with the default
+  threshold (`, weekly N%` when it differs) and its source (`policy
+  file`, the configuration keys set and where, or `built-in`); a status
+  row; a key row.
 - **Keys** (raw mode, keys as Claude Code's terminal would send them):
   | Key | Action |
   | --- | ------ |
@@ -212,7 +215,9 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   | `p` | `quota` → `ranked` (last rank); `ranked` → `quota` |
   | `x` | → `off`; `off` → `quota` |
   | `t` | the selected account's threshold: digits, Enter sets, empty Enter clears (default), Esc cancels |
-  | `T` | the default threshold, as `t`; empty clears the `default` line |
+  | `T` | the default threshold, as `t`; empty clears the `default` line's `warn=` |
+  | `w` | the selected account's weekly threshold (`weekly=`), as `t` |
+  | `W` | the default weekly threshold, as `T` |
   | `d` | delete a "not in cswap" row |
   | `r` | refresh from cswap |
   | `s` | save |
@@ -393,6 +398,9 @@ screen**.
 - `accounts --list` prints the merged view; exits 1 on an invalid file —
   test `claude-autopilot` `it::accounts` `list_prints_the_policy`,
   `list_exits_1_on_an_invalid_file`
+- The screen and `--list` show and set the weekly threshold — test
+  `claude-autopilot` `it::accounts` `screen_sets_a_weekly_threshold`,
+  `list_shows_weekly_thresholds`
 - The screen reorders, excludes, sets thresholds and saves atomically;
   the terminal is restored on quit and Ctrl-C — test
   `claude-autopilot` `it::accounts` `screen_edits_and_saves`,

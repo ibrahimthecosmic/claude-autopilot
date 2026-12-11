@@ -127,7 +127,8 @@ until the next idle. `claude-autopilot request cancel` drops it.
 
 **Accounts.** By default every cswap account is alike: at the limit the
 wrapper moves to the one with the most quota left. To keep an account off
-limits, set an order, or give an account its own threshold, run
+limits, set an order, or give an account its own threshold (one for
+both windows, or the weekly one apart), run
 
 ```sh
 claude-autopilot accounts          # or: claude accounts
@@ -135,8 +136,8 @@ claude-autopilot accounts          # or: claude accounts
 
 a full-screen list of your cswap accounts with their usage: ↑/↓ select,
 `K`/`J` (or Shift-↑/↓) reorder, `p` rank or unrank, `x` exclude or
-include, `t` this account's threshold, `T` the default threshold, `s`
-save, `q` quit. Ranked accounts are used first, in order; after a
+include, `t` this account's threshold, `w` its weekly threshold, `T` /
+`W` the defaults, `s` save, `q` quit. Ranked accounts are used first, in order; after a
 compaction the wrapper moves back up to a higher-ranked account once it
 has reset. An excluded account is never switched to. Running sessions
 pick up a save at their next account check, without a restart.
@@ -156,6 +157,7 @@ Environment variables, or `KEY=value` lines in
 | `HANDOFF_AT` | `350k` (or the project's `.claude/aw/config`) | context size that triggers the handoff notice; tokens or a percent of `CONTEXT_WINDOW` |
 | `CONTEXT_WINDOW` | `1000000` | |
 | `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and the switch; `claude-autopilot accounts` can set one per account |
+| `QUOTA_WEEKLY_WARN_AT` | `QUOTA_WARN_AT` | the same for the weekly (7-day) window only, e.g. `QUOTA_WARN_AT=80` with `QUOTA_WEEKLY_WARN_AT=95` |
 | `RESET_MARGIN` | `5m` | wait this long past a reset |
 | `IDLE_GUARD` | `30s` | never type within this long after your last key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn |

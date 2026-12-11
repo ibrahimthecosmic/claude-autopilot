@@ -22,7 +22,7 @@ test.
   `a_weekly_threshold_decides_the_seven_day_window`,
   `quota_weekly_warn_at_follows_quota_warn_at` pass; touches
   `claude-autopilot-core`
-- [ ] T2 Accounts screen and `--list`: the weekly threshold shown, `w` /
+- [x] T2 Accounts screen and `--list`: the weekly threshold shown, `w` /
   `W` keys, README — done when `screen_sets_a_weekly_threshold` and the
   list test pass; touches `claude-autopilot-core`, `claude-autopilot`
 - [ ] T3 Close: `scripts/check --all`, specs index, state.
