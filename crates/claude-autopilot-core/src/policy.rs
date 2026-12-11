@@ -1,4 +1,4 @@
-//! The account policy: the policy file read (modes, ranks, thresholds per account), rejected whole when invalid, and written back by the accounts screen.
+//! The account policy: the policy file read (modes, ranks, thresholds per account and window), rejected whole when invalid, and written back by the accounts screen.
 //!
 //! Spec: specs/accounts.md "The policy file".
 
@@ -12,6 +12,46 @@ pub const MAX_ACCOUNTS: usize = 64;
 /// The first line the accounts screen writes.
 pub const HEADER: &str = "# claude-autopilot account policy: edit with `claude-autopilot accounts`\n\
      # (saving from the screen rewrites this file; other comments are not kept)\n";
+
+/// The thresholds of an account's two usage windows, in percent, 1–100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Threshold {
+    /// The 5-hour window's.
+    pub five_hour: u8,
+    /// The 7-day (weekly) window's.
+    pub seven_day: u8,
+}
+
+impl Threshold {
+    /// The same threshold for both windows.
+    #[must_use]
+    pub fn both(pct: u8) -> Self {
+        Threshold {
+            five_hour: pct,
+            seven_day: pct,
+        }
+    }
+
+    /// The threshold of window `i`: 0 the 5-hour one, 1 the 7-day one.
+    #[must_use]
+    pub fn window(self, i: usize) -> u8 {
+        if i == 0 {
+            self.five_hour
+        } else {
+            self.seven_day
+        }
+    }
+
+    /// `90`, or `90/95` when the weekly one differs.
+    #[must_use]
+    pub fn text(self) -> String {
+        if self.five_hour == self.seven_day {
+            self.five_hour.to_string()
+        } else {
+            format!("{}/{}", self.five_hour, self.seven_day)
+        }
+    }
+}
 
 /// What reading the policy file gave: what the wrapper tells the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,15 +103,19 @@ pub struct Entry {
     pub email: String,
     /// Its mode.
     pub mode: Mode,
-    /// Its own threshold, 1–100.
+    /// Its own threshold (`warn=`), 1–100: both windows unless `weekly`.
     pub warn: Option<u8>,
+    /// Its own 7-day threshold (`weekly=`), 1–100.
+    pub weekly: Option<u8>,
 }
 
 /// The account policy: the file's entries in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Policy {
-    /// The `default warn=` line's threshold.
+    /// The `default` line's `warn=`.
     pub default_warn: Option<u8>,
+    /// The `default` line's `weekly=`.
+    pub default_weekly: Option<u8>,
     /// The account lines, in file order (the order of `ranked` ones is
     /// the rank).
     pub entries: Vec<Entry>,
@@ -141,10 +185,13 @@ impl Policy {
                         "a second `default` line (the first is line {first})"
                     )));
                 }
-                let [_, warn] = words[..] else {
-                    return Err(bad("`default` takes exactly `warn=N`".to_owned()));
-                };
-                policy.default_warn = Some(warn_value(warn).map_err(bad)?);
+                let takes = "`default` takes exactly `warn=N`, `weekly=N` or both";
+                if words.len() == 1 || words[1..].iter().any(|w| !w.contains('=')) {
+                    return Err(bad(takes.to_owned()));
+                }
+                let (warn, weekly) = options(&words[1..]).map_err(bad)?;
+                policy.default_warn = warn;
+                policy.default_weekly = weekly;
                 default_line = Some(line);
                 continue;
             }
@@ -157,11 +204,12 @@ impl Policy {
             };
             let mode = Mode::parse(mode)
                 .ok_or_else(|| bad(format!("unknown mode `{mode}` (ranked, quota or off)")))?;
-            let warn = match words[2..] {
-                [] => None,
-                [w] => Some(warn_value(w).map_err(bad)?),
-                _ => return Err(bad("more than `<email> <mode> [warn=N]`".to_owned())),
-            };
+            if let Some(w) = words[2..].iter().find(|w| !w.contains('=')) {
+                return Err(bad(format!(
+                    "more than `<email> <mode> [warn=N] [weekly=N]`: `{w}`"
+                )));
+            }
+            let (warn, weekly) = options(&words[2..]).map_err(bad)?;
             if policy.entry(email).is_some() {
                 return Err(bad(format!("`{email}` is named twice")));
             }
@@ -172,6 +220,7 @@ impl Policy {
                 email: email.to_owned(),
                 mode,
                 warn,
+                weekly,
             });
         }
         Ok(policy)
@@ -207,14 +256,34 @@ impl Policy {
         self.entries.iter().any(|e| e.mode == Mode::Ranked)
     }
 
-    /// The threshold of an account: its own, else the file's default,
-    /// else `base` (`QUOTA_WARN_AT`).
+    /// The threshold of an account, the most specific level first: its
+    /// line, the `default` line, then `base` (the configuration); within
+    /// a level the 7-day window takes `weekly=` before `warn=`.
     #[must_use]
-    pub fn threshold(&self, email: &str, base: u8) -> u8 {
-        self.entry(email)
-            .and_then(|e| e.warn)
-            .or(self.default_warn)
-            .unwrap_or(base)
+    pub fn threshold(&self, email: &str, base: Threshold) -> Threshold {
+        let entry = self.entry(email);
+        let warn = entry.and_then(|e| e.warn);
+        let weekly = entry.and_then(|e| e.weekly.or(e.warn));
+        Threshold {
+            five_hour: warn.or(self.default_warn).unwrap_or(base.five_hour),
+            seven_day: weekly
+                .or(self.default_weekly)
+                .or(self.default_warn)
+                .unwrap_or(base.seven_day),
+        }
+    }
+
+    /// The threshold of an account no line names: the `default` line's,
+    /// else `base`.
+    #[must_use]
+    pub fn default_threshold(&self, base: Threshold) -> Threshold {
+        Threshold {
+            five_hour: self.default_warn.unwrap_or(base.five_hour),
+            seven_day: self
+                .default_weekly
+                .or(self.default_warn)
+                .unwrap_or(base.seven_day),
+        }
     }
 
     /// The file text: the header, the `default` line if set, then the
@@ -222,19 +291,16 @@ impl Policy {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::from(HEADER);
-        if let Some(w) = self.default_warn {
-            out.push_str("default warn=");
-            out.push_str(&w.to_string());
+        if self.default_warn.is_some() || self.default_weekly.is_some() {
+            out.push_str("default");
+            out.push_str(&options_text(self.default_warn, self.default_weekly, "="));
             out.push('\n');
         }
         for e in &self.entries {
             out.push_str(&e.email);
             out.push(' ');
             out.push_str(e.mode.word());
-            if let Some(w) = e.warn {
-                out.push_str(" warn=");
-                out.push_str(&w.to_string());
-            }
+            out.push_str(&options_text(e.warn, e.weekly, "="));
             out.push('\n');
         }
         out
@@ -242,11 +308,14 @@ impl Policy {
 }
 
 impl fmt::Display for Policy {
-    /// One line for the log: `default warn 90; rank 1 a@x; quota b@x warn 95; off c@x`.
+    /// One line for the log: `default warn 90; rank 1 a@x; quota b@x warn 95 weekly 98; off c@x`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
-        if let Some(w) = self.default_warn {
-            parts.push(format!("default warn {w}"));
+        if self.default_warn.is_some() || self.default_weekly.is_some() {
+            parts.push(format!(
+                "default{}",
+                options_text(self.default_warn, self.default_weekly, " ")
+            ));
         }
         let mut rank = 0;
         for e in &self.entries {
@@ -256,8 +325,8 @@ impl fmt::Display for Policy {
             } else {
                 e.mode.word().to_owned()
             };
-            let warn = e.warn.map(|w| format!(" warn {w}")).unwrap_or_default();
-            parts.push(format!("{what} {}{warn}", e.email));
+            let opts = options_text(e.warn, e.weekly, " ");
+            parts.push(format!("{what} {}{opts}", e.email));
         }
         if parts.is_empty() {
             write!(f, "empty (every account alike)")
@@ -267,11 +336,37 @@ impl fmt::Display for Policy {
     }
 }
 
-/// Reads `warn=N`, N a whole number 1–100.
-fn warn_value(word: &str) -> Result<u8, String> {
-    let n = word
-        .strip_prefix("warn=")
-        .ok_or_else(|| format!("`{word}` is not `warn=N`"))?;
+/// The options set, ` warn<sep>90 weekly<sep>95`: `=` for the file, a
+/// space for the log.
+fn options_text(warn: Option<u8>, weekly: Option<u8>, sep: &str) -> String {
+    [("warn", warn), ("weekly", weekly)]
+        .iter()
+        .filter_map(|(k, v)| v.map(|v| format!(" {k}{sep}{v}")))
+        .collect()
+}
+
+/// Reads `warn=N` and `weekly=N`, in either order, each at most once.
+fn options(words: &[&str]) -> Result<(Option<u8>, Option<u8>), String> {
+    let (mut warn, mut weekly) = (None, None);
+    for w in words {
+        let (slot, n) = if let Some(n) = w.strip_prefix("warn=") {
+            (&mut warn, n)
+        } else if let Some(n) = w.strip_prefix("weekly=") {
+            (&mut weekly, n)
+        } else {
+            return Err(format!("`{w}` is not `warn=N` or `weekly=N`"));
+        };
+        if slot.is_some() {
+            let key = w.split('=').next().unwrap_or_default();
+            return Err(format!("`{key}=` is given twice"));
+        }
+        *slot = Some(percent(w, n)?);
+    }
+    Ok((warn, weekly))
+}
+
+/// N of `word` (`warn=N`, `weekly=N`), a whole number 1–100.
+fn percent(word: &str, n: &str) -> Result<u8, String> {
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("`{word}`: N must be a whole number 1–100"));
     }
@@ -313,17 +408,22 @@ mod tests {
             Mode::Quota,
             "unnamed is quota"
         );
-        assert_eq!(p.threshold("bob@example.com", 80), 98, "own warn first");
+        let base = Threshold::both(80);
         assert_eq!(
-            p.threshold("alice@example.com", 80),
-            90,
+            p.threshold("bob@example.com", base),
+            Threshold::both(98),
+            "own warn first"
+        );
+        assert_eq!(
+            p.threshold("alice@example.com", base),
+            Threshold::both(90),
             "then the default line"
         );
-        assert_eq!(p.threshold("dave@example.com", 80), 100);
+        assert_eq!(p.threshold("dave@example.com", base), Threshold::both(100));
         let no_default = Policy::read(b"alice@example.com ranked\n").expect("valid");
         assert_eq!(
-            no_default.threshold("alice@example.com", 80),
-            80,
+            no_default.threshold("alice@example.com", base),
+            base,
             "then QUOTA_WARN_AT"
         );
         assert!(p.any_ranked());
@@ -335,6 +435,54 @@ mod tests {
             Policy::read(b"# only comments\n   \n").expect("valid"),
             Policy::default()
         );
+    }
+
+    #[test]
+    fn weekly_threshold_forms_read() {
+        let p = Policy::read(
+            b"default weekly=95\n\
+              a@x ranked weekly=70\n\
+              b@x quota weekly=99 warn=80\n\
+              c@x quota warn=85\n\
+              d@x off\n",
+        )
+        .expect("valid");
+        assert_eq!((p.default_warn, p.default_weekly), (None, Some(95)));
+        let base = Threshold {
+            five_hour: 90,
+            seven_day: 97,
+        };
+        let t = |e: &str| p.threshold(e, base);
+        let th = |five_hour, seven_day| Threshold {
+            five_hour,
+            seven_day,
+        };
+        assert_eq!(t("a@x"), th(90, 70), "own weekly; 5-hour from the base");
+        assert_eq!(t("b@x"), th(80, 99), "either order");
+        assert_eq!(t("c@x"), th(85, 85), "an account's warn covers both");
+        assert_eq!(t("d@x"), th(90, 95), "then the default line's weekly");
+        assert_eq!(p.default_threshold(base), th(90, 95));
+        assert_eq!(
+            Policy::default().threshold("a@x", base),
+            base,
+            "no file: the configuration's"
+        );
+        let both = Policy::read(b"default warn=80 weekly=90\ne@x quota\n").expect("valid");
+        assert_eq!(both.threshold("e@x", base), th(80, 90));
+        let warn_only = Policy::read(b"default warn=80\n").expect("valid");
+        assert_eq!(
+            warn_only.default_threshold(base),
+            th(80, 80),
+            "the default line's warn before QUOTA_WEEKLY_WARN_AT"
+        );
+        assert_eq!(Policy::read(p.render().as_bytes()).expect("valid"), p);
+        assert_eq!(
+            p.to_string(),
+            "default weekly 95; rank 1 a@x weekly 70; quota b@x warn 80 weekly 99; \
+             quota c@x warn 85; off d@x"
+        );
+        assert_eq!(th(90, 90).text(), "90");
+        assert_eq!(th(90, 95).text(), "90/95");
     }
 
     #[test]
@@ -383,6 +531,16 @@ mod tests {
             (b"default warn=200\n", "N must be 1–100"),
             (b"alice@example.com ranked # note\n", "more than"),
             (b"\xff\xfe\n", "not UTF-8"),
+            (b"a@x ranked weekly=0\n", "`weekly=0`: N must be 1–100"),
+            (
+                b"a@x ranked weekly=95 weekly=96\n",
+                "`weekly=` is given twice",
+            ),
+            (b"a@x ranked warn=9 warn=9\n", "`warn=` is given twice"),
+            (b"a@x ranked warn=9 weekly=9 x\n", "more than"),
+            (b"default weekly=101\n", "N must be 1–100"),
+            (b"default weekly=90 weekly=91\n", "`weekly=` is given twice"),
+            (b"default week=90\n", "is not `warn=N` or `weekly=N`"),
         ];
         for (text, want) in cases {
             let err = Policy::read(text).expect_err(&String::from_utf8_lossy(text));

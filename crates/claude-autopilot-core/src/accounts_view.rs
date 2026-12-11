@@ -18,8 +18,10 @@ pub struct Row {
     pub slot: Option<u64>,
     /// Its mode.
     pub mode: Mode,
-    /// Its own threshold.
+    /// Its own threshold (`warn=`).
     pub warn: Option<u8>,
+    /// Its own 7-day threshold (`weekly=`).
+    pub weekly: Option<u8>,
     /// Whether it is cswap's active account.
     pub active: bool,
     /// Whether cswap's usage figures are fresh (`usageStatus` `ok`).
@@ -69,6 +71,7 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
             slot: a.map(|a| a.number),
             mode: e.mode,
             warn: e.warn,
+            weekly: e.weekly,
             active: a.is_some_and(|a| Some(a.number) == active),
             usage_ok: a.is_some_and(|a| a.usage_ok),
             five_hour: a.map(|a| a.five_hour).unwrap_or_default(),
@@ -83,6 +86,7 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
             slot: Some(a.number),
             mode: Mode::Quota,
             warn: None,
+            weekly: None,
             active: Some(a.number) == active,
             usage_ok: a.usage_ok,
             five_hour: a.five_hour,
@@ -109,26 +113,51 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
     out
 }
 
+/// The `default` line's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Defaults {
+    /// `warn=`.
+    pub warn: Option<u8>,
+    /// `weekly=`.
+    pub weekly: Option<u8>,
+}
+
+impl Defaults {
+    /// The `default` line of `p`.
+    #[must_use]
+    pub fn of(p: &Policy) -> Self {
+        Defaults {
+            warn: p.default_warn,
+            weekly: p.default_weekly,
+        }
+    }
+}
+
 /// The policy the rows say, in row order: every row with an email that
 /// is ranked, `off`, has its own threshold, or is in the file already as
 /// `quota`, gets a line; `quota` accounts with nothing set get none (an
 /// account no line names is `quota`).
 #[must_use]
-pub fn to_policy(default_warn: Option<u8>, rows: &[Row], old: &Policy) -> Policy {
+pub fn to_policy(default: Defaults, rows: &[Row], old: &Policy) -> Policy {
     let entries = rows
         .iter()
         .filter_map(|r| {
             let email = r.email.clone()?;
-            let keep = r.mode != Mode::Quota || r.warn.is_some() || old.entry(&email).is_some();
+            let keep = r.mode != Mode::Quota
+                || r.warn.is_some()
+                || r.weekly.is_some()
+                || old.entry(&email).is_some();
             keep.then_some(Entry {
                 email,
                 mode: r.mode,
                 warn: r.warn,
+                weekly: r.weekly,
             })
         })
         .collect();
     Policy {
-        default_warn,
+        default_warn: default.warn,
+        default_weekly: default.weekly,
         entries,
     }
 }
@@ -287,14 +316,14 @@ mod tests {
         // Rank 2 up to rank 1; d@x off.
         r.swap(0, 1);
         r[3].mode = Mode::Off;
-        let out = to_policy(p.default_warn, &r, &p);
+        let out = to_policy(Defaults::of(&p), &r, &p);
         assert_eq!(
             out.to_string(),
             "default warn 90; rank 1 A@x; rank 2 b@x warn 95; quota c@x; off d@x; off w@x; quota gone@x"
         );
         // A cswap account with nothing set and no line gets none.
         let plain = to_policy(
-            None,
+            Defaults::default(),
             &rows(&Policy::default(), Some(&l)),
             &Policy::default(),
         );

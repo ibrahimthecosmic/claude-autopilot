@@ -54,9 +54,13 @@ pub fn render(v: &Value) -> String {
             .get("rank")
             .and_then(Value::as_u64)
             .map_or_else(String::new, |r| format!(" rank {r}"));
+        let weekly = cur
+            .get("weekly_threshold")
+            .filter(|w| Some(*w) != cur.get("threshold"))
+            .map_or_else(String::new, |w| format!(", weekly {}%", text(Some(w))));
         let _ = writeln!(
             out,
-            "account {} {}  mode {}{rank}  threshold {}%",
+            "account {} {}  mode {}{rank}  threshold {}%{weekly}",
             text(v.get("account")),
             text(cur.get("email")),
             text(cur.get("mode")),
@@ -120,6 +124,23 @@ mod tests {
              claude 2.1.0  background tasks 0  crons 1\n\
              request none\n\
              log /l.log\n"
+        );
+        let policy = |weekly: u64| {
+            render(
+                &json!({"account": 2, "policy": {"state": "valid", "current": {
+                "email": "a@x", "mode": "ranked", "rank": 1,
+                "threshold": 90, "weekly_threshold": weekly}}}),
+            )
+        };
+        assert!(
+            policy(90).contains("account 2 a@x  mode ranked rank 1  threshold 90%\n"),
+            "{}",
+            policy(90)
+        );
+        assert!(
+            policy(95).contains("  threshold 90%, weekly 95%\n"),
+            "{}",
+            policy(95)
         );
         let bare = render(&json!({"state": "Starting", "snapshot": null}));
         assert!(bare.contains("state Starting  session unknown\n"), "{bare}");

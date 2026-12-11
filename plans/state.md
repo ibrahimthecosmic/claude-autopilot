@@ -14,7 +14,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- None.
+- M7 weekly threshold (D26), branch `m7-weekly-threshold`, tasks in `plans/milestones/M7-weekly-threshold.md`.
 
 ## Next
 

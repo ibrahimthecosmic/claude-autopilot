@@ -398,11 +398,12 @@ on compaction.
   starting new work; finish or park the current step, write the handoff,
   then run claude-autopilot request compact --file <instructions>.`
 - **Quota**: `five_hour` or `seven_day` ≥ the current account's
-  threshold (`QUOTA_WARN_AT` unless the account policy sets another:
+  threshold for that window (`QUOTA_WARN_AT`, and `QUOTA_WEEKLY_WARN_AT`
+  for `seven_day`, unless the account policy sets another:
   `specs/accounts.md` "The policy file") in a counted snapshot. Keyed by (account, window, `resets_at` rounded to the minute):
   a new key raises it again. A switch of account clears it. Text: `Autopilot: this account's <5-hour |
   7-day> usage is at <P>% (resets <YYYY-MM-DD HH:MM> UTC), past the
-  warning threshold (<W>%, the account's threshold). Stop starting new work; finish or park the
+  warning threshold (<W>%, the account's threshold for that window). Stop starting new work; finish or park the
   current step, write the handoff, then run claude-autopilot request
   compact --file <instructions>; the wrapper switches accounts after the
   compaction.` (an unknown reset: `resets at an unknown time`).
@@ -472,7 +473,7 @@ new account's figures.
 continue message, and on a limit failure):
 
 - The current account is **exhausted** when either window is ≥ its
-  threshold (`specs/accounts.md`) in its latest counted snapshot, or a `rate_limit` failure
+  threshold for that window (`specs/accounts.md`) in its latest counted snapshot, or a `rate_limit` failure
   happened on it since the last reset (cleared by the end of a limit wait
   for it or a completed turn on it: a limit outside the two windows leaves
   the snapshot's figures low, so they cannot clear it).
@@ -484,12 +485,12 @@ continue message, and on a limit failure):
 - Exhausted → take the lock, read the current account, `cswap list`.
   Switch to the first **eligible** account in the policy's order
   (`specs/accounts.md` "The account choice"; with no policy: not the
-  current one, `usageStatus` `ok`, every window < `QUOTA_WARN_AT`, the
+  current one, `usageStatus` `ok`, every window < its threshold (`QUOTA_WARN_AT`; `QUOTA_WEEKLY_WARN_AT` for the 7-day one), the
   lowest maximum window percentage first, ties: lowest slot); `cswap
   switch N`; release the lock; continue.
 - None eligible → among the accounts that are not `off`, the account
   with the earliest **available-at** (the latest `resetsAt` among its
-  windows ≥ its threshold; the current
+  windows ≥ their thresholds; the current
   account counts, with its snapshot's figures, and when only a
   `rate_limit` failure made it exhausted, its earliest reset: the cycle
   bound stops a wrong guess) is switched to if it is not
@@ -640,13 +641,15 @@ source; a value that does not parse is logged and the next source is used.
 M3 reads `HANDOFF_AT`, `CONTEXT_WINDOW` and `IDLE_GUARD`; M4 adds
 `QUOTA_WARN_AT`, `RESET_MARGIN` and `CSWAP`; M5 adds `POWEROFF_DELAY` and
 `CLAUDE_AUTOPILOT_POWEROFF` (environment only, like `CLAUDE_AUTOPILOT`
-and `CLAUDE_AUTOPILOT_CLAUDE`).
+and `CLAUDE_AUTOPILOT_CLAUDE`); M7 adds `QUOTA_WEEKLY_WARN_AT` (unset, it
+is logged as `QUOTA_WEEKLY_WARN_AT=QUOTA_WARN_AT (default)`).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `HANDOFF_AT` | `.claude/aw/config` if present, else `350k` | context notice threshold: tokens or a percent of `CONTEXT_WINDOW`; clamped to 85% of the session's window |
 | `CONTEXT_WINDOW` | aw config, else `1000000` | window size for percentages |
 | `QUOTA_WARN_AT` | `90` | percent of a usage window that triggers the notice and makes an account exhausted; the base default, which the account policy file can override per account or for all (`specs/accounts.md` "The policy file") |
+| `QUOTA_WEEKLY_WARN_AT` | `QUOTA_WARN_AT` | the same for the 7-day window only; the policy file's `weekly=` overrides it (D26) |
 | `RESET_MARGIN` | `5m` | wait past a reset before continuing |
 | `IDLE_GUARD` | `30s` | no typing within this long after a user key |
 | `POWEROFF_DELAY` | `60s` | wait after the last turn before powering off |

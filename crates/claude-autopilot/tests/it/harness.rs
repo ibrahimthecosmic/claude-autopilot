@@ -159,6 +159,7 @@ pub fn start_with(
         .env_remove("CONTEXT_WINDOW")
         .env_remove("IDLE_GUARD")
         .env_remove("QUOTA_WARN_AT")
+        .env_remove("QUOTA_WEEKLY_WARN_AT")
         .env_remove("RESET_MARGIN")
         .env_remove("POWEROFF_DELAY")
         .env_remove("CLAUDE_AUTOPILOT_POWEROFF")
@@ -339,6 +340,7 @@ pub fn client(
         .env_remove("CLAUDE_AUTOPILOT_ACTIVE")
         .env_remove("CLAUDE_AUTOPILOT")
         .env_remove("QUOTA_WARN_AT")
+        .env_remove("QUOTA_WEEKLY_WARN_AT")
         // `accounts` reads the policy file and runs cswap: never the user's.
         .env("XDG_CONFIG_HOME", "/nonexistent/claude-autopilot-test")
         .env("CSWAP", "/nonexistent/claude-autopilot-test/cswap")

@@ -3,7 +3,7 @@
 //! Pure: the binary reads keys, draws the lines and saves the file.
 //! Spec: specs/accounts.md "The accounts screen".
 
-use crate::accounts_view::{self, Row};
+use crate::accounts_view::{self, Defaults, Row};
 use crate::policy::{Mode, Policy};
 
 /// The smallest terminal the screen draws on.
@@ -135,8 +135,8 @@ pub enum Style {
 pub struct Editor {
     rows: Vec<Row>,
     sel: usize,
-    /// The file's `default warn=`.
-    default_warn: Option<u8>,
+    /// The file's `default` line.
+    default: Defaults,
     base_warn: u8,
     base_source: String,
     /// The policy last read or saved (which lines it has).
@@ -160,7 +160,7 @@ impl Editor {
         Editor {
             rows,
             sel: 0,
-            default_warn: old.default_warn,
+            default: Defaults::of(&old),
             base_warn,
             base_source: base_source.to_owned(),
             old,
@@ -185,7 +185,7 @@ impl Editor {
     /// The policy the screen shows, to save.
     #[must_use]
     pub fn policy(&self) -> Policy {
-        accounts_view::to_policy(self.default_warn, &self.rows, &self.old)
+        accounts_view::to_policy(self.default, &self.rows, &self.old)
     }
 
     /// Sets the status row.
@@ -237,7 +237,7 @@ impl Editor {
     }
 
     fn default_shown(&self) -> u8 {
-        self.default_warn.unwrap_or(self.base_warn)
+        self.default.warn.unwrap_or(self.base_warn)
     }
 
     /// Takes one key.
@@ -287,7 +287,7 @@ impl Editor {
                 }
             }
             Key::Char('T') => {
-                let buf = self.default_warn.map(|w| w.to_string()).unwrap_or_default();
+                let buf = self.default.warn.map(|w| w.to_string()).unwrap_or_default();
                 self.prompt = Prompt::Entry(Target::Default, buf);
             }
             Key::Char('d') => {
@@ -418,7 +418,7 @@ impl Editor {
                             r.warn = value;
                         }
                     }
-                    Target::Default => self.default_warn = value,
+                    Target::Default => self.default.warn = value,
                 }
                 self.dirty = true;
                 self.status.clear();
@@ -438,7 +438,7 @@ impl Editor {
             return vec![(fit("terminal too small"), Style::Plain)];
         }
         let default = self.default_shown();
-        let source = if self.default_warn.is_some() {
+        let source = if self.default.warn.is_some() {
             "policy file"
         } else {
             self.base_source.as_str()

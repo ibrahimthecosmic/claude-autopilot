@@ -19,6 +19,11 @@ fn valid(text: &str) -> Input {
 /// A planner under `policy` on account `n` (email `a<n>@x`), its status
 /// line at `five`% and 10%.
 fn on(n: u64, policy: Option<&str>, five: f64) -> Run {
+    on_at(n, policy, five, 10.0)
+}
+
+/// [`on`] with the 7-day window at `seven`%.
+fn on_at(n: u64, policy: Option<&str>, five: f64, seven: f64) -> Run {
     let mut p: Planner = idle();
     if let Some(text) = policy {
         p.on_event(valid(text), T);
@@ -26,7 +31,7 @@ fn on(n: u64, policy: Option<&str>, five: f64) -> Run {
     p.start();
     let out = json!({"schemaVersion": 1, "activeAccountNumber": n, "email": format!("a{n}@x")});
     p.on_event(Input::Cswap(Cswap::Status, Ok(out.to_string())), T);
-    usage(&mut p, "p1", five, 10.0, T);
+    usage(&mut p, "p1", five, seven, T);
     Run::on(p)
 }
 
@@ -70,6 +75,71 @@ fn an_accounts_threshold_replaces_quota_warn_at() {
         acct(4, "ok", (95.0, Some(SOON)), (10.0, Some(LATER))),
     ]);
     assert!(has(&a, &Action::Cswap(Cswap::Switch(1))), "{a:?}");
+}
+
+#[test]
+fn a_weekly_threshold_decides_the_seven_day_window() {
+    // 85% on both windows: past the weekly 80, under the 5-hour 90.
+    let mut r = on_at(4, Some("a4@x quota weekly=80\n"), 85.0, 85.0);
+    assert!(r.p.exhausted());
+    let text = notice(&mut r.p, T).expect("a quota notice");
+    assert!(
+        text.contains("7-day usage is at 85%") && text.contains("(80%)"),
+        "{text}"
+    );
+    assert!(!text.contains("5-hour"), "{text}");
+    let cur = &r.p.status_json()["policy"]["current"];
+    assert_eq!(
+        (&cur["threshold"], &cur["weekly_threshold"]),
+        (&json!(90), &json!(80))
+    );
+
+    // The other way round: the 5-hour window past 80, the weekly under 95.
+    let mut r = on_at(4, Some("default warn=80 weekly=95\n"), 85.0, 85.0);
+    let text = notice(&mut r.p, T).expect("a quota notice");
+    assert!(text.contains("5-hour usage is at 85%"), "{text}");
+    // Raising the 5-hour one leaves the weekly under its own: cleared.
+    let a = r.feed(valid("default warn=90 weekly=95\n"));
+    assert!(
+        logs(&a).contains(&"notice cleared: below the account's threshold"),
+        "{a:?}"
+    );
+    assert!(!r.p.exhausted());
+
+    // `warn=` alone still covers both windows.
+    let r = on_at(4, Some("a4@x quota warn=80\n"), 10.0, 85.0);
+    assert!(r.p.exhausted());
+
+    // Eligibility, available-at and the switch-back gap use each
+    // window's own threshold: 1's weekly 93% is under its 98.
+    let mut r = on_at(4, Some("a1@x quota weekly=98\n"), 95.0, 10.0);
+    check_to_list(&mut r, 4);
+    let a = r.list(&[
+        acct(1, "ok", (10.0, Some(SOON)), (93.0, Some(LATER))),
+        acct(2, "ok", (10.0, Some(SOON)), (93.0, Some(LATER))),
+        acct(4, "ok", (95.0, Some(SOON)), (10.0, Some(LATER))),
+    ]);
+    assert!(has(&a, &Action::Cswap(Cswap::Switch(1))), "{a:?}");
+    // 2's weekly 60% is past its 50 (under the default 90): not eligible,
+    // so a limit wait, on 2, which frees at its weekly reset before 4's.
+    let mut r = on_at(4, Some("a2@x quota weekly=50\n"), 95.0, 10.0);
+    check_to_list(&mut r, 4);
+    let a = r.list(&[
+        acct(
+            2,
+            "ok",
+            (10.0, Some(SOON - 3600)),
+            (60.0, Some(SOON - 1800)),
+        ),
+        acct(4, "ok", (95.0, Some(SOON)), (10.0, Some(LATER))),
+    ]);
+    assert!(has(&a, &Action::Cswap(Cswap::Switch(2))), "{a:?}");
+    let a = r.cswap(Cswap::Switch(2), Ok(String::new()));
+    let until = claude_autopilot_core::utc::minute(SOON - 1800 + 300);
+    assert!(
+        logs(&a).contains(&format!("limit wait until {until} UTC").as_str()),
+        "{a:?}"
+    );
 }
 
 #[test]

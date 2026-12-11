@@ -287,17 +287,17 @@ impl Planner {
         recheck: bool,
         out: &mut Vec<Action>,
     ) {
-        let threshold = self.current_warn();
-        let warn = f64::from(threshold);
-        if recheck && !windows.iter().any(|w| w.pct.is_some_and(|p| p >= warn)) {
+        let threshold = self.current_threshold();
+        if recheck && !cswap::reached(&windows, threshold) {
             // Below again: a later lower threshold raises it anew.
             let account = self.limits.account;
             self.limits.raised.retain(|k| k.1 != account);
             self.clear_quota(out);
             return;
         }
-        for (w, name) in windows.iter().zip(WINDOWS) {
-            let Some(pct) = w.pct.filter(|&p| p >= warn) else {
+        for (i, (w, name)) in windows.iter().zip(WINDOWS).enumerate() {
+            let threshold = threshold.window(i);
+            let Some(pct) = w.pct.filter(|&p| p >= f64::from(threshold)) else {
                 continue;
             };
             let key = (w.resets_at.map(|r| r / 60), self.limits.account, name);
@@ -328,11 +328,11 @@ impl Planner {
     /// failure on it.
     #[must_use]
     pub fn exhausted(&self) -> bool {
-        let warn = f64::from(self.current_warn());
+        let threshold = self.current_threshold();
         self.limits.rate_limited
             || self
                 .limits
                 .counted
-                .is_some_and(|ws| ws.iter().any(|w| w.pct.is_some_and(|p| p >= warn)))
+                .is_some_and(|ws| cswap::reached(&ws, threshold))
     }
 }

@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use crate::policy::Threshold;
+
 /// When the context notice is raised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffAt {
@@ -26,6 +28,9 @@ pub struct Config {
     pub context_window: u64,
     /// `QUOTA_WARN_AT`: percent of a usage window, 1–100.
     pub quota_warn_at: u8,
+    /// `QUOTA_WEEKLY_WARN_AT`: percent of the 7-day window, 1–100; unset:
+    /// `QUOTA_WARN_AT`.
+    pub quota_weekly_warn_at: Option<u8>,
     /// `RESET_MARGIN`: wait this long past a reset.
     pub reset_margin: Duration,
     /// `CSWAP`: the cswap binary.
@@ -45,10 +50,22 @@ impl Default for Config {
             handoff_at: HandoffAt::Tokens(350_000),
             context_window: 1_000_000,
             quota_warn_at: 90,
+            quota_weekly_warn_at: None,
             reset_margin: Duration::from_mins(5),
             cswap: "cswap".to_owned(),
             poweroff_delay: Duration::from_mins(1),
             poweroff: false,
+        }
+    }
+}
+
+impl Config {
+    /// The threshold of each window before any account policy.
+    #[must_use]
+    pub fn threshold(&self) -> Threshold {
+        Threshold {
+            five_hour: self.quota_warn_at,
+            seven_day: self.quota_weekly_warn_at.unwrap_or(self.quota_warn_at),
         }
     }
 }
@@ -68,11 +85,12 @@ impl HandoffAt {
 }
 
 /// The keys the wrapper reads, by name.
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "IDLE_GUARD",
     "HANDOFF_AT",
     "CONTEXT_WINDOW",
     "QUOTA_WARN_AT",
+    "QUOTA_WEEKLY_WARN_AT",
     "RESET_MARGIN",
     "CSWAP",
     "POWEROFF_DELAY",
@@ -200,10 +218,9 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> bool {
             .filter(|&n| n > 0)
             .map(|n| cfg.context_window = n)
             .is_some(),
-        "QUOTA_WARN_AT" => digits(value)
-            .filter(|p| (1..=100).contains(p))
-            .and_then(|p| u8::try_from(p).ok())
-            .map(|p| cfg.quota_warn_at = p)
+        "QUOTA_WARN_AT" => percent(value).map(|p| cfg.quota_warn_at = p).is_some(),
+        "QUOTA_WEEKLY_WARN_AT" => percent(value)
+            .map(|p| cfg.quota_weekly_warn_at = Some(p))
             .is_some(),
         "RESET_MARGIN" => crate::request::duration(value)
             .map(|d| cfg.reset_margin = d)
@@ -228,11 +245,21 @@ fn show(cfg: &Config, key: &str) -> String {
         },
         "CONTEXT_WINDOW" => cfg.context_window.to_string(),
         "QUOTA_WARN_AT" => cfg.quota_warn_at.to_string(),
+        "QUOTA_WEEKLY_WARN_AT" => cfg
+            .quota_weekly_warn_at
+            .map_or_else(|| "QUOTA_WARN_AT".to_owned(), |p| p.to_string()),
         "RESET_MARGIN" => crate::request::duration_text(cfg.reset_margin),
         "CSWAP" => cfg.cswap.clone(),
         "POWEROFF_DELAY" => crate::request::duration_text(cfg.poweroff_delay),
         _ => String::new(),
     }
+}
+
+/// A whole percent, 1–100.
+fn percent(value: &str) -> Option<u8> {
+    digits(value)
+        .filter(|p| (1..=100).contains(p))
+        .and_then(|p| u8::try_from(p).ok())
 }
 
 /// `HANDOFF_AT`: tokens (`350000`, `350k`, `1m`), a percent (`35%`), or `0`.

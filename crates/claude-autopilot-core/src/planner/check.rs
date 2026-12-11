@@ -281,7 +281,7 @@ impl Planner {
                     // The account left: when it frees up, for a later switch-back.
                     if let (Some(email), Some(w)) = (self.limits.email.clone(), self.limits.counted)
                     {
-                        let at = cswap::available_at_at(&w, self.current_warn());
+                        let at = cswap::available_at_at(&w, self.current_threshold());
                         self.know(&email, at);
                     }
                     out.push(Action::Log(format!(

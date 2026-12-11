@@ -108,6 +108,7 @@ fn log_starts_with_the_header_lines() {
         "config HANDOFF_AT=350000 (default)".to_owned(),
         "config CONTEXT_WINDOW=1000000 (default)".to_owned(),
         "config QUOTA_WARN_AT=90 (default)".to_owned(),
+        "config QUOTA_WEEKLY_WARN_AT=QUOTA_WARN_AT (default)".to_owned(),
         "config RESET_MARGIN=5m (default)".to_owned(),
         "config CSWAP=".to_owned(),
         "config POWEROFF_DELAY=1m (default)".to_owned(),

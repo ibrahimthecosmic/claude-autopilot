@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D25**. Newest first. Grep, never read whole:
+**Max: D26**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,25 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D26 · 2026-12-11 · A weekly threshold apart from the 5-hour one
+
+**Decision.** The 7-day window gets its own threshold: `QUOTA_WEEKLY_WARN_AT`
+in the configuration and `weekly=N` on the policy file's account and
+`default` lines (and on the accounts screen). `warn=` / `QUOTA_WARN_AT`
+stay the threshold of both windows; `weekly` overrides the 7-day one only.
+Resolution goes from the most specific level to the least (the account's
+line, the `default` line, the configuration), and within a level `weekly`
+before `warn`. **Why.** The 5-hour window resets within hours, so running
+it close to 100% costs little; the weekly one resets once a week, and a
+person may want to stop earlier (or drain a spare account further) there.
+Keeping `warn=` for both leaves every existing file and config unchanged.
+**Rejected.** `warn=` meaning the 5-hour window only (an existing setup's
+weekly threshold would change silently); config only (no per-account
+weekly threshold); `default weekly=` before an account's own `warn=` (an
+account's own line is the most specific statement about it).
+**Source.** User, 2026-12-11: "We need a way to set threshold for weekly
+separately"; chose config + policy, `warn` covering both.
 
 ## D25 · 2026-12-10 · An account policy file: ranks, exclusions, thresholds per account
 

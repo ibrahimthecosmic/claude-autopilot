@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::notices::Kind;
 use super::{Action, Planner};
 use crate::cswap::{self, Rules};
-use crate::policy::{MAX_ACCOUNTS, Mode, Policy, PolicyRead};
+use crate::policy::{MAX_ACCOUNTS, Mode, Policy, PolicyRead, Threshold};
 
 /// The policy in force.
 #[derive(Debug, Clone, Default)]
@@ -29,25 +29,22 @@ impl Planner {
     /// The rules the account choice applies; `None` while the policy is
     /// broken.
     pub(super) fn rules(&self) -> Option<Rules<'_>> {
-        let base_warn = self.config.quota_warn_at;
+        let base = self.config.threshold();
         match &self.policy {
-            PolicyState::None => Some(Rules {
-                policy: None,
-                base_warn,
-            }),
+            PolicyState::None => Some(Rules { policy: None, base }),
             PolicyState::Valid(p) | PolicyState::LastGood(p, _) => Some(Rules {
                 policy: Some(p),
-                base_warn,
+                base,
             }),
             PolicyState::Broken(_) => None,
         }
     }
 
-    /// The current account's threshold (`QUOTA_WARN_AT` while the policy
-    /// is broken or the account's email is unknown and there is no
-    /// default).
-    pub(super) fn current_warn(&self) -> u8 {
-        self.rules().map_or(self.config.quota_warn_at, |r| {
+    /// The current account's threshold (the configuration's while the
+    /// policy is broken, or the account's email is unknown and there is
+    /// no default).
+    pub(super) fn current_threshold(&self) -> Threshold {
+        self.rules().map_or(self.config.threshold(), |r| {
             r.threshold(self.limits.email.as_deref())
         })
     }
@@ -164,7 +161,8 @@ impl Planner {
                 "email": email,
                 "mode": self.current_mode().word(),
                 "rank": self.rules().and_then(|r| r.rank(email)),
-                "threshold": self.current_warn(),
+                "threshold": self.current_threshold().five_hour,
+                "weekly_threshold": self.current_threshold().seven_day,
             },
         })
     }

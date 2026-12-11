@@ -65,12 +65,12 @@ alike: one term, one meaning.
 | planner | the pure state machine in the core crate: events in, actions out |
 | account | a cswap slot (one Claude login) |
 | window | a usage limit period: `five_hour` or `seven_day` |
-| exhausted / available | an account with a window at or above / all windows below its threshold |
+| exhausted / available | an account with a window at or above / all windows below its threshold for that window |
 | account policy | the modes, ranks and thresholds in force (`specs/accounts.md`); none: every account alike |
 | policy file | `~/.config/claude-autopilot/accounts`, the account policy's one home |
 | mode | how the wrapper may use an account: `ranked`, `quota` or `off` (excluded) |
 | rank | a `ranked` account's place in the file, 1 the top |
-| threshold | an account's percent at which it is exhausted: its own, the file's default, or `QUOTA_WARN_AT` |
+| threshold | an account's percent at which a window makes it exhausted, one per window (5-hour, 7-day): its own, the file's default, or `QUOTA_WARN_AT` (`QUOTA_WEEKLY_WARN_AT` for the 7-day one) |
 | eligible | an account the check may switch to: not current, not `off`, fetched now, every window below its threshold |
 | switch-back | a switch, at an account check, up to a higher-ranked account that has reset |
 | known available-at | when an account frees up, as this wrapper last learned it |
