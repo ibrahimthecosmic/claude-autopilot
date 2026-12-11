@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use claude_autopilot_core::config::{Config, HandoffAt, Sources, read};
+use claude_autopilot_core::policy::Threshold;
 
 fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
     move |k| {
@@ -47,7 +48,7 @@ fn environment_then_file_then_aw_config_then_default() {
     );
     let (cfg, log) = read(&Sources::default());
     assert_eq!(cfg, Config::default());
-    assert_eq!(log.len(), 7);
+    assert_eq!(log.len(), 8);
     assert!(log.iter().all(|l| l.ends_with("(default)")), "{log:?}");
 }
 
@@ -168,4 +169,36 @@ fn poweroff_opt_in_comes_from_the_environment_only() {
     });
     assert!(!cfg.poweroff);
     assert!(log.iter().any(|l| l.contains("does not parse")), "{log:?}");
+}
+
+#[test]
+fn quota_weekly_warn_at_follows_quota_warn_at() {
+    let (cfg, log) = read(&Sources {
+        user_file: Some("QUOTA_WARN_AT=80\n"),
+        ..Sources::default()
+    });
+    assert_eq!(cfg.quota_weekly_warn_at, None);
+    assert_eq!(cfg.threshold(), Threshold::both(80), "unset: QUOTA_WARN_AT");
+    assert!(
+        log.contains(&"config QUOTA_WEEKLY_WARN_AT=QUOTA_WARN_AT (default)".to_owned()),
+        "{log:?}"
+    );
+    let env = env_of(&[("QUOTA_WEEKLY_WARN_AT", "0")]);
+    let (cfg, log) = read(&Sources {
+        env: Some(&env),
+        user_file: Some("QUOTA_WARN_AT=80\nQUOTA_WEEKLY_WARN_AT=95\n"),
+        ..Sources::default()
+    });
+    assert_eq!(
+        cfg.threshold(),
+        Threshold {
+            five_hour: 80,
+            seven_day: 95
+        },
+        "a bad environment value falls through to the file"
+    );
+    assert!(
+        log.contains(&"config QUOTA_WEEKLY_WARN_AT=95 (config file)".to_owned()),
+        "{log:?}"
+    );
 }

@@ -24,7 +24,8 @@ changes.
 - Goal: ranked accounts are used in rank order; after a compaction the
   wrapper typed, it moves back up to a higher-ranked account that has
   reset.
-- Goal: a threshold per account, with a default for all.
+- Goal: a threshold per account, with a default for all; the weekly
+  (7-day) window's settable apart from the 5-hour one (D26).
 - Goal: no policy file → behaviour exactly as before M6.
 - Goal: the screen needs no new dependency and no running wrapper.
 - Non-goal: switching back at any time other than an account check
@@ -46,33 +47,44 @@ words are separated by spaces or tabs.
 
 ```
 # claude-autopilot account policy: edit with `claude-autopilot accounts`
-default warn=90
+default warn=90 weekly=85
 alice@example.com ranked
 bob@example.com ranked warn=98
-carol@example.com quota
+carol@example.com quota weekly=95
 work@example.com off
 ```
 
-- `default warn=N`: the threshold of every account without its own; at
-  most one such line.
-- `<email> <mode> [warn=N]`: one account. **Modes**:
+- `default [warn=N] [weekly=N]` (at least one): the threshold of every
+  account without its own; at most one such line.
+- `<email> <mode> [warn=N] [weekly=N]`: one account. **Modes**:
   - `ranked`: used in the order of the `ranked` lines in the file (the
     first one is rank 1, the top).
   - `quota`: unranked; picked by quota left, as before M6.
   - `off`: **excluded**: never switched to.
-- `N` is a whole number 1–100, as `QUOTA_WARN_AT` reads.
+- `N` is a whole number 1–100, as `QUOTA_WARN_AT` reads. `warn=` and
+  `weekly=` come in either order, each at most once per line.
 - Emails match `cswap list`'s `email` and `cswap status`'s `email`
   ignoring ASCII case. An account cswap has that no line names is `quota`
   with the default threshold. A line whose email cswap does not have is
   kept and ignored.
-- **The threshold** of an account: its `warn=`, else the file's `default
-  warn=`, else `QUOTA_WARN_AT` (`specs/autopilot.md` "Configuration").
+- **The threshold** of an account is one per window, from the most
+  specific level to the least: its line, the `default` line, then the
+  configuration (`specs/autopilot.md` "Configuration").
+  - 5-hour: its `warn=`, else the `default` line's `warn=`, else
+    `QUOTA_WARN_AT`.
+  - 7-day: its `weekly=`, else its `warn=`; else the `default` line's
+    `weekly=`, else its `warn=`; else `QUOTA_WEEKLY_WARN_AT`, else
+    `QUOTA_WARN_AT`. So `warn=` alone covers both windows, as before
+    `weekly=` existed (D26).
+
   It replaces `QUOTA_WARN_AT` everywhere `specs/autopilot.md` "Limits"
-  and "Notices" use it for that account: whether it is exhausted or
-  available, its available-at, and its quota notice (whose `<W>` is that
-  threshold).
+  and "Notices" use it for that account, each window against its own:
+  whether it is exhausted or available, its available-at (the latest
+  reset among the windows at or past theirs), the switch-back gap, and
+  its quota notice (whose `<W>` is that window's threshold).
 - **Invalid** file: a line that is not one of the forms above, an email
-  named twice, a second `default` line, a value out of range, the size or
+  named twice, a second `default` line, `warn=` or `weekly=` twice on a
+  line, a value out of range, the size or
   line bound passed, or text that is not UTF-8. The whole file is
   rejected, never a part of it: dropping an `off` line would make that
   account usable (I5).
@@ -144,7 +156,8 @@ At an account check, after reading the current account and the policy:
    be eligible: its **known available-at** has passed, or it has none.
    Due → `cswap list`; switch to the first eligible account that is
    ranked above the current one and whose every window is at least
-   `SWITCH_BACK_GAP` (10 points, fixed) below its threshold; none → stay.
+   `SWITCH_BACK_GAP` (10 points, fixed) below its threshold for that
+   window; none → stay.
    The gap stops a switch to an account that the next snapshot would
    make exhausted again (each such round trip costs a compaction). Not due → no `cswap list`,
    nothing (I4).
@@ -178,7 +191,8 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   policy file's accounts only, the usage columns empty, and the error on
   the status row.
 - **`--list`**: no screen; prints one line per account (rank or mode,
-  slot, email, 5-hour and 7-day percent and reset, threshold, active)
+  slot, email, 5-hour and 7-day percent and reset, threshold as the
+  screen's column, active)
   and, last, the policy file's state (path, valid / rejected and why /
   none). Exit 0; 1 when cswap failed or the file is invalid. For Claude
   and scripts; needs no terminal.
@@ -188,9 +202,11 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   `off`, then lines whose email cswap does not have (dimmed, "not in
   cswap"). Columns: rank/mode, slot, email (cut with `…` to fit), 5-hour
   and 7-day percent with reset (local time), threshold (`90` for its own,
-  `90*` for the default), `●` on the active account. A header row with
-  the default threshold and its source (`file`, `QUOTA_WARN_AT`, or
-  `built-in`); a status row; a key row.
+  `90*` for the default; `80/95` when the 7-day one differs from the
+  5-hour one), `●` on the active account. A header row with the default
+  threshold (`, weekly N%` when it differs) and its source (`policy
+  file`, the configuration keys set and where, or `built-in`); a status
+  row; a key row.
 - **Keys** (raw mode, keys as Claude Code's terminal would send them):
   | Key | Action |
   | --- | ------ |
@@ -199,7 +215,9 @@ starts a session, like the client subcommands (`specs/autopilot.md`
   | `p` | `quota` → `ranked` (last rank); `ranked` → `quota` |
   | `x` | → `off`; `off` → `quota` |
   | `t` | the selected account's threshold: digits, Enter sets, empty Enter clears (default), Esc cancels |
-  | `T` | the default threshold, as `t`; empty clears the `default` line |
+  | `T` | the default threshold, as `t`; empty clears the `default` line's `warn=` |
+  | `w` | the selected account's weekly threshold (`weekly=`), as `t` |
+  | `W` | the default weekly threshold, as `T` |
   | `d` | delete a "not in cswap" row |
   | `r` | refresh from cswap |
   | `s` | save |
@@ -235,7 +253,9 @@ line unless the file already had one (an account no line names is
 `status` and `status --json` add the policy in force (none, valid, last
 good with the rejection reason, broken: `policy.state`,
 `policy.rejected`) and the current account's email, mode, rank and
-threshold (`policy.current`). When the file was read is in the log, one
+thresholds (`policy.current`: `threshold` the 5-hour one,
+`weekly_threshold` the 7-day one; the text form adds `, weekly N%` when
+they differ). When the file was read is in the log, one
 line per read.
 
 ### Changes to `specs/autopilot.md` on implementation
@@ -248,7 +268,8 @@ Made in the commit that implements them:
 - "Real binary and pass-through": `accounts` beside the client
   subcommands (done, M6 T6).
 - "Configuration": `QUOTA_WARN_AT` is the base default, overridden per
-  account here; the policy file named (done, M6 T5).
+  account here; the policy file named (done, M6 T5);
+  `QUOTA_WEEKLY_WARN_AT` (done, M7 T1).
 - "Interactions", cswap: `cswap status --json` `email` (probed with cswap
   0.3.2) (done, M6 T5).
 - Glossary (`specs/README.md`): exhausted / available use the account's
@@ -278,6 +299,9 @@ screen**.
   (a switch needs a compaction first, D4) (D25)
 - Accounts by email; rejected: slot numbers (they change when cswap's
   accounts change) (D25)
+- A weekly threshold beside `warn=`, which keeps covering both windows;
+  rejected: `warn=` for the 5-hour window only (existing files would
+  change meaning silently) (D26)
 - The screen drawn with the terminal code the wrapper has; rejected: a
   TUI crate (a heavy dependency for one screen of rows) (D25)
 
@@ -319,7 +343,8 @@ screen**.
   switch-back.
 - `specs/autopilot.md` "Notices": the quota notice, with the account's
   threshold.
-- `specs/autopilot.md` "Configuration": `QUOTA_WARN_AT`, `CSWAP`.
+- `specs/autopilot.md` "Configuration": `QUOTA_WARN_AT`,
+  `QUOTA_WEEKLY_WARN_AT`, `CSWAP`.
 - cswap 0.3.2: `cswap status --json --offline` has `email` beside
   `activeAccountNumber` (probed 2026-12-10); `cswap list --json`
   `accounts[].email` (probed in M4).
@@ -347,6 +372,13 @@ screen**.
 - A per-account threshold decides exhaustion, eligibility, available-at
   and the notice — test `claude-autopilot-core` `planner`
   `an_accounts_threshold_replaces_quota_warn_at`
+- `weekly=` and `QUOTA_WEEKLY_WARN_AT` set the 7-day window's threshold
+  apart; unset, it follows `warn=` / `QUOTA_WARN_AT`; each window is
+  judged against its own for exhaustion, eligibility, available-at, the
+  switch-back gap and the notice — tests `claude-autopilot-core`
+  `policy` `weekly_threshold_forms_read`, `config`
+  `quota_weekly_warn_at_follows_quota_warn_at`, `accounts`
+  `a_weekly_threshold_decides_the_seven_day_window`
 - After a compaction, a higher-ranked account that reset is switched back
   to; one not yet reset causes no `cswap list` — test
   `claude-autopilot-core` `planner`
@@ -366,6 +398,9 @@ screen**.
 - `accounts --list` prints the merged view; exits 1 on an invalid file —
   test `claude-autopilot` `it::accounts` `list_prints_the_policy`,
   `list_exits_1_on_an_invalid_file`
+- The screen and `--list` show and set the weekly threshold — test
+  `claude-autopilot` `it::accounts` `screen_sets_a_weekly_threshold`,
+  `list_shows_weekly_thresholds`
 - The screen reorders, excludes, sets thresholds and saves atomically;
   the terminal is restored on quit and Ctrl-C — test
   `claude-autopilot` `it::accounts` `screen_edits_and_saves`,

@@ -5,7 +5,7 @@
 use std::fmt::Write;
 
 use crate::cswap::{List, Usage};
-use crate::policy::{Entry, Mode, Policy};
+use crate::policy::{Entry, Mode, Policy, Threshold};
 
 /// One row of the screen: an account cswap has, a policy line whose email
 /// cswap does not have, or both.
@@ -18,8 +18,10 @@ pub struct Row {
     pub slot: Option<u64>,
     /// Its mode.
     pub mode: Mode,
-    /// Its own threshold.
+    /// Its own threshold (`warn=`).
     pub warn: Option<u8>,
+    /// Its own 7-day threshold (`weekly=`).
+    pub weekly: Option<u8>,
     /// Whether it is cswap's active account.
     pub active: bool,
     /// Whether cswap's usage figures are fresh (`usageStatus` `ok`).
@@ -69,6 +71,7 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
             slot: a.map(|a| a.number),
             mode: e.mode,
             warn: e.warn,
+            weekly: e.weekly,
             active: a.is_some_and(|a| Some(a.number) == active),
             usage_ok: a.is_some_and(|a| a.usage_ok),
             five_hour: a.map(|a| a.five_hour).unwrap_or_default(),
@@ -83,6 +86,7 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
             slot: Some(a.number),
             mode: Mode::Quota,
             warn: None,
+            weekly: None,
             active: Some(a.number) == active,
             usage_ok: a.usage_ok,
             five_hour: a.five_hour,
@@ -109,26 +113,80 @@ pub fn rows(policy: &Policy, list: Option<&List>) -> Vec<Row> {
     out
 }
 
+/// The `default` line's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Defaults {
+    /// `warn=`.
+    pub warn: Option<u8>,
+    /// `weekly=`.
+    pub weekly: Option<u8>,
+}
+
+impl Defaults {
+    /// The `default` line of `p`.
+    #[must_use]
+    pub fn of(p: &Policy) -> Self {
+        Defaults {
+            warn: p.default_warn,
+            weekly: p.default_weekly,
+        }
+    }
+
+    /// The threshold of an account without its own: these over `base`
+    /// (as [`Policy::default_threshold`]).
+    #[must_use]
+    pub fn resolve(self, base: Threshold) -> Threshold {
+        Threshold {
+            five_hour: self.warn.unwrap_or(base.five_hour),
+            seven_day: self.weekly.or(self.warn).unwrap_or(base.seven_day),
+        }
+    }
+
+    /// The header's `default threshold 90% (built-in)`, with `, weekly
+    /// 95%` when the weekly one differs; `base_source` says where `base`
+    /// came from.
+    #[must_use]
+    pub fn text(self, base: Threshold, base_source: &str) -> String {
+        let t = self.resolve(base);
+        let weekly = if t.seven_day == t.five_hour {
+            String::new()
+        } else {
+            format!(", weekly {}%", t.seven_day)
+        };
+        let source = if self.warn.is_some() || self.weekly.is_some() {
+            "policy file"
+        } else {
+            base_source
+        };
+        format!("default threshold {}%{weekly} ({source})", t.five_hour)
+    }
+}
+
 /// The policy the rows say, in row order: every row with an email that
 /// is ranked, `off`, has its own threshold, or is in the file already as
 /// `quota`, gets a line; `quota` accounts with nothing set get none (an
 /// account no line names is `quota`).
 #[must_use]
-pub fn to_policy(default_warn: Option<u8>, rows: &[Row], old: &Policy) -> Policy {
+pub fn to_policy(default: Defaults, rows: &[Row], old: &Policy) -> Policy {
     let entries = rows
         .iter()
         .filter_map(|r| {
             let email = r.email.clone()?;
-            let keep = r.mode != Mode::Quota || r.warn.is_some() || old.entry(&email).is_some();
+            let keep = r.mode != Mode::Quota
+                || r.warn.is_some()
+                || r.weekly.is_some()
+                || old.entry(&email).is_some();
             keep.then_some(Entry {
                 email,
                 mode: r.mode,
                 warn: r.warn,
+                weekly: r.weekly,
             })
         })
         .collect();
     Policy {
-        default_warn,
+        default_warn: default.warn,
+        default_weekly: default.weekly,
         entries,
     }
 }
@@ -161,11 +219,19 @@ pub fn window(u: &Usage, now: i64) -> String {
     format!("{p:.0}%{reset}")
 }
 
-/// The threshold column: an account's own (`95`) or the default (`90*`).
+/// The threshold column: an account's own (`95`, `80/95` when the
+/// weekly one differs) or the default's (`90*`), `default` being
+/// [`Defaults::resolve`]'s.
 #[must_use]
-pub fn threshold_text(r: &Row, default: u8) -> String {
-    r.warn
-        .map_or_else(|| format!("{default}*"), |w| w.to_string())
+pub fn threshold_text(r: &Row, default: Threshold) -> String {
+    if r.warn.is_none() && r.weekly.is_none() {
+        return format!("{}*", default.text());
+    }
+    Threshold {
+        five_hour: r.warn.unwrap_or(default.five_hour),
+        seven_day: r.weekly.or(r.warn).unwrap_or(default.seven_day),
+    }
+    .text()
 }
 
 /// The mode column: the rank, `quota` or `off`.
@@ -177,11 +243,11 @@ pub fn mode_text(rows: &[Row], i: usize) -> String {
 /// `accounts --list`'s table, one line per row, then `notes` (the file's
 /// state, a cswap failure).
 #[must_use]
-pub fn list_text(rows: &[Row], default: u8, now: i64, notes: &[String]) -> String {
+pub fn list_text(rows: &[Row], default: Threshold, now: i64, notes: &[String]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<6} {:>4}  {:<32} {:<14} {:<14} {:>5}",
+        "{:<6} {:>4}  {:<32} {:<14} {:<14} {:>8}",
         "rank", "slot", "email", "5-hour", "7-day", "warn"
     );
     for (i, r) in rows.iter().enumerate() {
@@ -198,7 +264,7 @@ pub fn list_text(rows: &[Row], default: u8, now: i64, notes: &[String]) -> Strin
         }
         let _ = writeln!(
             out,
-            "{:<6} {:>4}  {:<32} {:<14} {:<14} {:>5}{tail}",
+            "{:<6} {:>4}  {:<32} {:<14} {:<14} {:>8}{tail}",
             mode_text(rows, i),
             slot,
             email,
@@ -273,8 +339,38 @@ mod tests {
         assert!(r[0].active && !r[1].active);
         assert_eq!(rank_of(&r, 1), Some(2));
         assert_eq!(mode_text(&r, 0), "1");
-        assert_eq!(threshold_text(&r[0], 90), "95");
-        assert_eq!(threshold_text(&r[1], 90), "90*");
+        let d = Threshold::both(90);
+        assert_eq!(threshold_text(&r[0], d), "95");
+        assert_eq!(threshold_text(&r[1], d), "90*");
+        let mut weekly = r[0].clone();
+        weekly.weekly = Some(99);
+        assert_eq!(threshold_text(&weekly, d), "95/99");
+        weekly.warn = None;
+        assert_eq!(threshold_text(&weekly, d), "90/99", "own weekly only");
+        let split = Threshold {
+            five_hour: 80,
+            seven_day: 95,
+        };
+        assert_eq!(threshold_text(&r[1], split), "80/95*");
+        let defaults = Defaults {
+            warn: None,
+            weekly: Some(95),
+        };
+        assert_eq!(
+            defaults.resolve(Threshold::both(90)),
+            Threshold {
+                five_hour: 90,
+                seven_day: 95
+            }
+        );
+        assert_eq!(
+            defaults.text(Threshold::both(90), "built-in"),
+            "default threshold 90%, weekly 95% (policy file)"
+        );
+        assert_eq!(
+            Defaults::default().text(Threshold::both(90), "built-in"),
+            "default threshold 90% (built-in)"
+        );
         assert!(!r[4].editable());
         // No cswap: the policy's lines only.
         assert_eq!(rows(&p, None).len(), 5);
@@ -287,14 +383,14 @@ mod tests {
         // Rank 2 up to rank 1; d@x off.
         r.swap(0, 1);
         r[3].mode = Mode::Off;
-        let out = to_policy(p.default_warn, &r, &p);
+        let out = to_policy(Defaults::of(&p), &r, &p);
         assert_eq!(
             out.to_string(),
             "default warn 90; rank 1 A@x; rank 2 b@x warn 95; quota c@x; off d@x; off w@x; quota gone@x"
         );
         // A cswap account with nothing set and no line gets none.
         let plain = to_policy(
-            None,
+            Defaults::default(),
             &rows(&Policy::default(), Some(&l)),
             &Policy::default(),
         );
@@ -305,7 +401,12 @@ mod tests {
     fn the_list_text_shows_every_row_and_the_notes() {
         let (p, l) = sample();
         let r = rows(&p, Some(&l));
-        let text = list_text(&r, 90, 1_797_100_000, &["policy file: valid".to_owned()]);
+        let text = list_text(
+            &r,
+            Threshold::both(90),
+            1_797_100_000,
+            &["policy file: valid".to_owned()],
+        );
         assert!(text.lines().next().is_some_and(|h| h.starts_with("rank")));
         assert!(text.contains("b@x"), "{text}");
         assert!(text.contains("20% 20:40"), "{text}");

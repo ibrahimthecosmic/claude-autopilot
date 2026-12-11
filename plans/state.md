@@ -9,7 +9,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 - M5 done 2026-12-10 (poweroff, install check, live idle and poweroff checks); M1–M4 done. v0.2.0 is the first release with every milestone.
 - v0.2.1 (2026-12-10): B1, Ctrl-Z suspends a wrapped session (the leader, D24).
 - M6 done 2026-12-10: the account policy (`specs/accounts.md`, Implemented, D25); released as v0.3.0.
-- Design: `specs/autopilot.md` (Implemented). Decisions D1–D25. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run.
+- M7 done 2026-12-11: a weekly threshold apart from the 5-hour one (D26), on `main`, not yet released (v0.3.0 lacks it).
+- Design: `specs/autopilot.md` (Implemented). Decisions D1–D26. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run.
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12); `scripts/install-check TAG` runs the README's install line in a clean shell.
 
 ## In flight
@@ -23,4 +24,4 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## Waiting on the user
 
-- None.
+- Whether to release M7 (a v0.4.0 tag and push).

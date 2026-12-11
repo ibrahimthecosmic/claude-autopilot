@@ -94,7 +94,7 @@ pub fn run(ctx: &Context) -> u8 {
         (Ok(_), false) => state,
     };
     let rows = accounts_view::rows(&policy, listed.as_ref().ok());
-    let mut ed = Editor::new(rows, policy, ctx.base_warn, ctx.base_source, status);
+    let mut ed = Editor::new(rows, policy, ctx.base, &ctx.base_source, status);
     let code = loop {
         draw(&ed);
         let stdin = rustix::stdio::stdin();

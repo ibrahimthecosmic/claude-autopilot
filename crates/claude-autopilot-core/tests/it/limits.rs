@@ -4,12 +4,15 @@ use claude_autopilot_core::cswap::{
     Choice, Current, List, Rules, Status, Usage, choose, known_available_at, read_list,
     read_status, switch_back, switch_back_due,
 };
-use claude_autopilot_core::policy::Policy;
+use claude_autopilot_core::policy::{Policy, Threshold};
 use serde_json::{Value, json};
 
 const WARN: Rules<'static> = Rules {
     policy: None,
-    base_warn: 90,
+    base: Threshold {
+        five_hour: 90,
+        seven_day: 90,
+    },
 };
 const MARGIN: i64 = 300;
 /// 2026-12-12T20:40:00Z, and a day later.
@@ -960,7 +963,7 @@ fn policy(text: &str) -> Policy {
 fn rules(p: &Policy) -> Rules<'_> {
     Rules {
         policy: Some(p),
-        base_warn: 90,
+        base: Threshold::both(90),
     }
 }
 
@@ -1165,5 +1168,34 @@ fn switch_back_candidates_and_the_gap() {
     assert_eq!(
         known_available_at(&l, &rules(&lenient))[0],
         ("a1@x".into(), None)
+    );
+
+    // Each window against its own threshold: 1's weekly 80% is inside the
+    // gap of a weekly 85, clear of the 5-hour 90's.
+    let weekly = policy("a1@x ranked weekly=85\na2@x ranked\n");
+    let w = list(
+        2,
+        &[
+            acct(1, "ok", (10.0, Some(SOON)), (80.0, Some(LATER))),
+            acct(2, "ok", (50.0, Some(SOON)), (0.0, Some(LATER))),
+        ],
+    );
+    assert_eq!(switch_back(&w, &on(2), &r), Some(1), "under the gap of 90");
+    assert_eq!(
+        switch_back(&w, &on(2), &rules(&weekly)),
+        None,
+        "inside 85's"
+    );
+    let past = list(
+        2,
+        &[
+            acct(1, "ok", (10.0, Some(SOON)), (86.0, Some(LATER))),
+            acct(2, "ok", (50.0, Some(SOON)), (0.0, Some(LATER))),
+        ],
+    );
+    assert_eq!(
+        known_available_at(&past, &rules(&weekly))[0],
+        ("a1@x".into(), Some(LATER)),
+        "freed at the weekly reset"
     );
 }

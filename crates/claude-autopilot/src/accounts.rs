@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use claude_autopilot_core::accounts_view;
+use claude_autopilot_core::accounts_view::{self, Defaults};
 use claude_autopilot_core::cswap::{self, List};
-use claude_autopilot_core::policy::{Policy, PolicyRead};
+use claude_autopilot_core::policy::{Policy, PolicyRead, Threshold};
 
 use crate::config_file;
 use crate::policy_file;
@@ -45,10 +45,11 @@ pub struct Context {
     pub path: Option<PathBuf>,
     /// The cswap binary.
     pub cswap: String,
-    /// `QUOTA_WARN_AT`, and where it came from.
-    pub base_warn: u8,
-    /// `env`, `config file` or `built-in`.
-    pub base_source: &'static str,
+    /// The configuration's threshold (`QUOTA_WARN_AT`,
+    /// `QUOTA_WEEKLY_WARN_AT`).
+    pub base: Threshold,
+    /// Where it came from: `QUOTA_WARN_AT, environment`, … or `built-in`.
+    pub base_source: String,
 }
 
 impl Context {
@@ -56,24 +57,32 @@ impl Context {
     pub fn load() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (cfg, _lines) = config_file::read(&cwd);
-        let base_source = if std::env::var_os("QUOTA_WARN_AT").is_some() {
-            "QUOTA_WARN_AT, environment"
-        } else if config_file::config_dir()
+        let file = config_file::config_dir()
             .map(|d| d.join("config"))
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .is_some_and(|t| {
-                t.lines()
-                    .any(|l| l.trim_start().starts_with("QUOTA_WARN_AT="))
+            .unwrap_or_default();
+        let sources: Vec<String> = ["QUOTA_WARN_AT", "QUOTA_WEEKLY_WARN_AT"]
+            .into_iter()
+            .filter_map(|key| {
+                let prefix = format!("{key}=");
+                if std::env::var_os(key).is_some() {
+                    Some(format!("{key}, environment"))
+                } else if file.lines().any(|l| l.trim_start().starts_with(&prefix)) {
+                    Some(format!("{key}, config file"))
+                } else {
+                    None
+                }
             })
-        {
-            "QUOTA_WARN_AT, config file"
+            .collect();
+        let base_source = if sources.is_empty() {
+            "built-in".to_owned()
         } else {
-            "built-in"
+            sources.join("; ")
         };
         Context {
             path: policy_file::path(),
-            cswap: cfg.cswap,
-            base_warn: cfg.quota_warn_at,
+            cswap: cfg.cswap.clone(),
+            base: cfg.threshold(),
             base_source,
         }
     }
@@ -113,13 +122,9 @@ fn list() -> u8 {
     if let Err(e) = &listed {
         notes.push(format!("cswap list failed: {e}"));
     }
-    let default = policy.default_warn.unwrap_or(ctx.base_warn);
-    let source = if policy.default_warn.is_some() {
-        "policy file"
-    } else {
-        ctx.base_source
-    };
-    notes.push(format!("default threshold {default}% ({source})"));
+    let defaults = Defaults::of(&policy);
+    let default = defaults.resolve(ctx.base);
+    notes.push(defaults.text(ctx.base, &ctx.base_source));
     let rows = accounts_view::rows(&policy, listed.as_ref().ok());
     print!(
         "{}",

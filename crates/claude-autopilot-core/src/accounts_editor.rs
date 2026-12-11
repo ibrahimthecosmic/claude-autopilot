@@ -3,8 +3,8 @@
 //! Pure: the binary reads keys, draws the lines and saves the file.
 //! Spec: specs/accounts.md "The accounts screen".
 
-use crate::accounts_view::{self, Row};
-use crate::policy::{Mode, Policy};
+use crate::accounts_view::{self, Defaults, Row};
+use crate::policy::{Mode, Policy, Threshold};
 
 /// The smallest terminal the screen draws on.
 pub const MIN_COLS: u16 = 50;
@@ -101,11 +101,19 @@ pub enum Effect {
     },
 }
 
-/// What a threshold entry sets.
+/// What a threshold entry sets: `warn=` (both windows unless `weekly=`)
+/// or `weekly=`, of a row or of the `default` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
-    Row(usize),
-    Default,
+    Row(usize, Which),
+    Default(Which),
+}
+
+/// Which of the two thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Warn,
+    Weekly,
 }
 
 /// The prompt the status row shows, if any.
@@ -135,9 +143,9 @@ pub enum Style {
 pub struct Editor {
     rows: Vec<Row>,
     sel: usize,
-    /// The file's `default warn=`.
-    default_warn: Option<u8>,
-    base_warn: u8,
+    /// The file's `default` line.
+    default: Defaults,
+    base: Threshold,
     base_source: String,
     /// The policy last read or saved (which lines it has).
     old: Policy,
@@ -147,21 +155,22 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// An editor over `rows` from `old`; `base_warn` is `QUOTA_WARN_AT`
-    /// and where it came from; `status` the first status line.
+    /// An editor over `rows` from `old`; `base` is the configuration's
+    /// threshold and `base_source` where it came from; `status` the
+    /// first status line.
     #[must_use]
     pub fn new(
         rows: Vec<Row>,
         old: Policy,
-        base_warn: u8,
+        base: Threshold,
         base_source: &str,
         status: String,
     ) -> Self {
         Editor {
             rows,
             sel: 0,
-            default_warn: old.default_warn,
-            base_warn,
+            default: Defaults::of(&old),
+            base,
             base_source: base_source.to_owned(),
             old,
             dirty: false,
@@ -185,7 +194,7 @@ impl Editor {
     /// The policy the screen shows, to save.
     #[must_use]
     pub fn policy(&self) -> Policy {
-        accounts_view::to_policy(self.default_warn, &self.rows, &self.old)
+        accounts_view::to_policy(self.default, &self.rows, &self.old)
     }
 
     /// Sets the status row.
@@ -236,8 +245,8 @@ impl Editor {
         text.clone_into(&mut self.status);
     }
 
-    fn default_shown(&self) -> u8 {
-        self.default_warn.unwrap_or(self.base_warn)
+    fn default_shown(&self) -> Threshold {
+        self.default.resolve(self.base)
     }
 
     /// Takes one key.
@@ -280,15 +289,27 @@ impl Editor {
             Key::MoveDown => self.move_ranked(true),
             Key::Char('p') => self.toggle_ranked(),
             Key::Char('x') => self.toggle_off(),
-            Key::Char('t') => {
+            Key::Char(c @ ('t' | 'w')) => {
+                let which = if c == 't' { Which::Warn } else { Which::Weekly };
                 if let Some(r) = self.editable() {
-                    let buf = r.warn.map(|w| w.to_string()).unwrap_or_default();
-                    self.prompt = Prompt::Entry(Target::Row(self.sel), buf);
+                    let v = if which == Which::Warn {
+                        r.warn
+                    } else {
+                        r.weekly
+                    };
+                    let buf = v.map(|w| w.to_string()).unwrap_or_default();
+                    self.prompt = Prompt::Entry(Target::Row(self.sel, which), buf);
                 }
             }
-            Key::Char('T') => {
-                let buf = self.default_warn.map(|w| w.to_string()).unwrap_or_default();
-                self.prompt = Prompt::Entry(Target::Default, buf);
+            Key::Char(c @ ('T' | 'W')) => {
+                let which = if c == 'T' { Which::Warn } else { Which::Weekly };
+                let v = if which == Which::Warn {
+                    self.default.warn
+                } else {
+                    self.default.weekly
+                };
+                let buf = v.map(|w| w.to_string()).unwrap_or_default();
+                self.prompt = Prompt::Entry(Target::Default(which), buf);
             }
             Key::Char('d') => {
                 if self.rows.get(self.sel).is_some_and(|r| !r.in_cswap()) {
@@ -413,12 +434,16 @@ impl Editor {
                     return Effect::None;
                 }
                 match target {
-                    Target::Row(i) => {
+                    Target::Row(i, which) => {
                         if let Some(r) = self.rows.get_mut(i) {
-                            r.warn = value;
+                            match which {
+                                Which::Warn => r.warn = value,
+                                Which::Weekly => r.weekly = value,
+                            }
                         }
                     }
-                    Target::Default => self.default_warn = value,
+                    Target::Default(Which::Warn) => self.default.warn = value,
+                    Target::Default(Which::Weekly) => self.default.weekly = value,
                 }
                 self.dirty = true;
                 self.status.clear();
@@ -438,25 +463,21 @@ impl Editor {
             return vec![(fit("terminal too small"), Style::Plain)];
         }
         let default = self.default_shown();
-        let source = if self.default_warn.is_some() {
-            "policy file"
-        } else {
-            self.base_source.as_str()
-        };
         let mut out = vec![(
             fit(&format!(
-                "claude-autopilot accounts   default threshold {default}% ({source}){}",
+                "claude-autopilot accounts   {}{}",
+                self.default.text(self.base, &self.base_source),
                 if self.dirty { "   [modified]" } else { "" }
             )),
             Style::Bold,
         )];
         // Fixed columns and the gaps between them: mode 6, slot 4, two
-        // windows 13 each, warn 5, the active mark 2.
-        let fixed = 6 + 1 + 4 + 2 + 1 + 13 + 1 + 13 + 1 + 5 + 2;
-        let email_w = usize::from(cols).saturating_sub(fixed).max(10);
+        // windows 13 each, warn 8 (`100/100*`), the active mark 2.
+        let fixed = 6 + 1 + 4 + 2 + 1 + 13 + 1 + 13 + 1 + 8 + 2;
+        let email_w = usize::from(cols).saturating_sub(fixed).max(8);
         out.push((
             fit(&format!(
-                "{:<6} {:>4}  {:<email_w$} {:<13} {:<13} {:>5}",
+                "{:<6} {:>4}  {:<email_w$} {:<13} {:<13} {:>8}",
                 "rank", "slot", "email", "5-hour", "7-day", "warn"
             )),
             Style::Bold,
@@ -468,7 +489,7 @@ impl Editor {
             let slot = r.slot.map_or_else(|| "-".to_owned(), |s| s.to_string());
             let email = cut(r.email.as_deref().unwrap_or("(no email)"), email_w);
             let mut line = format!(
-                "{:<6} {:>4}  {:<email_w$} {:<13} {:<13} {:>5}{}",
+                "{:<6} {:>4}  {:<email_w$} {:<13} {:<13} {:>8}{}",
                 accounts_view::mode_text(&self.rows, i),
                 slot,
                 email,
@@ -493,22 +514,38 @@ impl Editor {
             out.push((String::new(), Style::Plain));
         }
         let status = match &self.prompt {
-            Prompt::Entry(Target::Row(i), buf) => format!(
-                "threshold for {} (1–100, empty: the default; Enter sets, Esc cancels): {buf}",
+            Prompt::Entry(Target::Row(i, which), buf) => format!(
+                "{} for {} (1–100, empty: {}; Enter sets, Esc cancels): {buf}",
+                match which {
+                    Which::Warn => "threshold",
+                    Which::Weekly => "weekly threshold",
+                },
                 self.rows
                     .get(*i)
                     .and_then(|r| r.email.as_deref())
-                    .unwrap_or("?")
+                    .unwrap_or("?"),
+                match which {
+                    Which::Warn => "the default",
+                    Which::Weekly => "its threshold, else the default",
+                }
             ),
-            Prompt::Entry(Target::Default, buf) => format!(
+            Prompt::Entry(Target::Default(Which::Warn), buf) => format!(
                 "default threshold (1–100, empty: QUOTA_WARN_AT {}; Enter sets, Esc cancels): {buf}",
-                self.base_warn
+                self.base.five_hour
+            ),
+            Prompt::Entry(Target::Default(Which::Weekly), buf) => format!(
+                "default weekly threshold (1–100, empty: the default threshold, else \
+                 QUOTA_WEEKLY_WARN_AT {}; Enter sets, Esc cancels): {buf}",
+                self.base.seven_day
             ),
             _ => self.status.clone(),
         };
         out.push((fit(&status), Style::Plain));
         out.push((
-            fit("↑↓ select  K/J move  p rank  x off  t threshold  T default  d delete  r refresh  s save  q quit"),
+            fit(
+                "↑↓ select  K/J move  p rank  x off  t/w threshold/weekly  T/W default  d delete  \
+                 r refresh  s save  q quit",
+            ),
             Style::Bold,
         ));
         out
@@ -553,7 +590,7 @@ mod tests {
             ],
         };
         let rows = accounts_view::rows(&p, Some(&l));
-        Editor::new(rows, p, 90, "built-in", String::new())
+        Editor::new(rows, p, Threshold::both(90), "built-in", String::new())
     }
 
     fn keys(e: &mut Editor, bytes: &[u8]) -> Vec<Effect> {
@@ -639,6 +676,44 @@ mod tests {
         // Esc cancels an entry.
         keys(&mut e, b"t7\x1b");
         assert_eq!(e.rows()[1].warn, None);
+    }
+
+    #[test]
+    fn weekly_thresholds_are_set_apart() {
+        let mut e = editor();
+        // a@x: weekly 97 alone, then warn 80 beside it; the default weekly.
+        keys(&mut e, b"w97\r");
+        assert_eq!((e.rows()[0].warn, e.rows()[0].weekly), (None, Some(97)));
+        assert!(
+            e.render(24, 100, 0)[2].0.contains("90/97"),
+            "{:?}",
+            e.render(24, 100, 0)
+        );
+        keys(&mut e, b"t80\r");
+        assert!(e.render(24, 100, 0)[2].0.contains("80/97"));
+        keys(&mut e, b"W95\r");
+        assert_eq!(
+            e.policy().to_string(),
+            "default weekly 95; rank 1 a@x warn 80 weekly 97; rank 2 b@x; off w@x"
+        );
+        let top = &e.render(24, 100, 0)[0].0;
+        assert!(
+            top.contains("default threshold 90%, weekly 95% (policy file)"),
+            "{top}"
+        );
+        // b@x has nothing of its own: the default's, starred.
+        assert!(e.render(24, 100, 0)[3].0.contains("90/95*"));
+        // The entry prompt names the weekly threshold; empty clears it.
+        keys(&mut e, b"w");
+        assert!(
+            e.render(24, 100, 0)[22]
+                .0
+                .starts_with("weekly threshold for a@x")
+        );
+        keys(&mut e, b"\x7f\x7f\r");
+        assert_eq!(e.rows()[0].weekly, None);
+        keys(&mut e, b"W\x7f\x7f\r");
+        assert_eq!(e.policy().default_weekly, None);
     }
 
     #[test]

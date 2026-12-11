@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::policy::{Mode, Policy};
+use crate::policy::{Mode, Policy, Threshold};
 use crate::snapshot::Snapshot;
 
 /// How far below its threshold every window of a higher-ranked account
@@ -192,29 +192,27 @@ pub struct Current<'a> {
 pub struct Rules<'a> {
     /// The account policy; `None`: no policy (every account `quota`).
     pub policy: Option<&'a Policy>,
-    /// `QUOTA_WARN_AT`.
-    pub base_warn: u8,
+    /// The configuration's threshold (`QUOTA_WARN_AT`,
+    /// `QUOTA_WEEKLY_WARN_AT`).
+    pub base: Threshold,
 }
 
 impl Rules<'_> {
-    /// No policy: every account alike at `base_warn`.
+    /// No policy: every account alike at `base`.
     #[must_use]
-    pub fn plain(base_warn: u8) -> Rules<'static> {
-        Rules {
-            policy: None,
-            base_warn,
-        }
+    pub fn plain(base: Threshold) -> Rules<'static> {
+        Rules { policy: None, base }
     }
 
     /// The threshold of an account (an unknown email: the default).
     #[must_use]
-    pub fn threshold(&self, email: Option<&str>) -> u8 {
+    pub fn threshold(&self, email: Option<&str>) -> Threshold {
         match self.policy {
             Some(p) => match email {
-                Some(e) => p.threshold(e, self.base_warn),
-                None => p.default_warn.unwrap_or(self.base_warn),
+                Some(e) => p.threshold(e, self.base),
+                None => p.default_threshold(self.base),
             },
-            None => self.base_warn,
+            None => self.base,
         }
     }
 
@@ -233,10 +231,6 @@ impl Rules<'_> {
         self.policy.zip(email).and_then(|(p, e)| p.rank(e))
     }
 
-    fn warn(&self, email: Option<&str>) -> f64 {
-        f64::from(self.threshold(email))
-    }
-
     /// Whether `a` may be switched to: not the current one, not `off`,
     /// fetched now, every window below its threshold; with a policy, an
     /// account without an email cannot be told from an `off` one.
@@ -248,9 +242,9 @@ impl Rules<'_> {
         if self.policy.is_some() && email.is_none() {
             return false;
         }
-        let warn = self.warn(email);
-        let below = |u: &Usage| u.pct.is_some_and(|p| p < warn);
-        below(&a.five_hour) && below(&a.seven_day)
+        let t = self.threshold(email);
+        let below = |u: &Usage, i| u.pct.is_some_and(|p| p < f64::from(t.window(i)));
+        below(&a.five_hour, 0) && below(&a.seven_day, 1)
     }
 
     /// The order key of an eligible account: ranked by rank, then the
@@ -293,7 +287,7 @@ pub fn choose(list: &List, current: &Current<'_>, rules: &Rules<'_>, margin_secs
         {
             continue;
         }
-        let warn = rules.warn(email);
+        let warn = rules.threshold(email);
         let at = if is_current {
             let windows = current.snapshot.unwrap_or([a.five_hour, a.seven_day]);
             available_at(&windows, warn).or_else(|| {
@@ -378,9 +372,12 @@ pub fn switch_back(list: &List, current: &Current<'_>, rules: &Rules<'_>) -> Opt
         if !rules.eligible(a, current.number) {
             continue;
         }
-        let room = rules.warn(a.email.as_deref()) - SWITCH_BACK_GAP;
-        let clear = |u: &Usage| u.pct.is_some_and(|p| p <= room);
-        if clear(&a.five_hour) && clear(&a.seven_day) {
+        let t = rules.threshold(a.email.as_deref());
+        let clear = |u: &Usage, i| {
+            u.pct
+                .is_some_and(|p| p <= f64::from(t.window(i)) - SWITCH_BACK_GAP)
+        };
+        if clear(&a.five_hour, 0) && clear(&a.seven_day, 1) {
             return Some(a.number);
         }
     }
@@ -397,18 +394,32 @@ pub fn known_available_at(list: &List, rules: &Rules<'_>) -> Vec<(String, Option
             let email = a.email.clone()?;
             let at = a
                 .usage_ok
-                .then(|| available_at(&[a.five_hour, a.seven_day], rules.warn(Some(&email))))
+                .then(|| available_at(&[a.five_hour, a.seven_day], rules.threshold(Some(&email))))
                 .flatten();
             Some((email, at))
         })
         .collect()
 }
 
-/// An account's available-at from its windows at `threshold` (a percent):
-/// the latest reset among the windows at or past it.
+/// An account's available-at from its windows at `threshold`: the
+/// latest reset among the windows at or past theirs.
 #[must_use]
-pub fn available_at_at(windows: &[Usage; 2], threshold: u8) -> Option<i64> {
-    available_at(windows, f64::from(threshold))
+pub fn available_at_at(windows: &[Usage; 2], threshold: Threshold) -> Option<i64> {
+    available_at(windows, threshold)
+}
+
+/// Whether any window is at or past its threshold.
+#[must_use]
+pub fn reached(windows: &[Usage; 2], threshold: Threshold) -> bool {
+    windows
+        .iter()
+        .enumerate()
+        .any(|(i, w)| at_or_past(w, threshold, i))
+}
+
+/// Whether window `i` is at or past its threshold.
+fn at_or_past(w: &Usage, threshold: Threshold, i: usize) -> bool {
+    w.pct.is_some_and(|p| p >= f64::from(threshold.window(i)))
 }
 
 fn max_pct(a: &Account) -> f64 {
@@ -416,13 +427,14 @@ fn max_pct(a: &Account) -> f64 {
     p(&a.five_hour).max(p(&a.seven_day))
 }
 
-/// The latest reset among the windows at or past `warn_at`; `None` when
-/// none is, or one of them has no reset.
-fn available_at(windows: &[Usage], warn_at: f64) -> Option<i64> {
+/// The latest reset among the windows at or past their thresholds;
+/// `None` when none is, or one of them has no reset.
+fn available_at(windows: &[Usage; 2], threshold: Threshold) -> Option<i64> {
     let mut latest = None;
-    for w in windows
+    for (_, w) in windows
         .iter()
-        .filter(|w| w.pct.is_some_and(|p| p >= warn_at))
+        .enumerate()
+        .filter(|&(i, w)| at_or_past(w, threshold, i))
     {
         let r = w.resets_at?;
         latest = Some(latest.map_or(r, |l: i64| l.max(r)));
