@@ -37,5 +37,4 @@ test.
 `QUOTA_WEEKLY_WARN_AT`, `weekly=N` on account and `default` lines, `w` /
 `W` on the accounts screen; each window judged against its own threshold
 everywhere (D26). Gate: `scripts/check --all` green, 218 tests
-(`.tmp/logs/check-all-20261211T055612Z.log`). Not released: waits on the
-user.
+(`.tmp/logs/check-all-20261211T055612Z.log`). Released as v0.4.0.
