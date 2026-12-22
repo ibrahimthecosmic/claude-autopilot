@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use claude_autopilot_core::planner::{
-    Action, COMPACT_CAP, FALLBACK_INSTRUCTIONS, Input, Planner, SETTLE, Timer, TurnState,
+    Action, COMPACT_CAP, FALLBACK_INSTRUCTIONS, Input, Key, Planner, SETTLE, Timer, TurnState,
     WALL_CHECK, Watch,
 };
-use claude_autopilot_core::protocol::Request;
+use claude_autopilot_core::protocol::{Reply, Request};
 use claude_autopilot_core::request::{Compact, Then};
 use claude_autopilot_core::snapshot::Snapshot;
 use serde_json::json;
@@ -134,7 +134,7 @@ fn users_own_compact_keeps_its_instructions() {
     let mut p = idle();
     // The user types `/compact keep X` while a request is pending but not
     // yet typed (the user's keys hold the guard off).
-    p.on_event(Input::Key(claude_autopilot_core::planner::Key::Other), T);
+    p.on_event(Input::Key(Key::Other), T);
     request(&mut p, Request::Compact(compact(Then::Continue)), T);
     let a = p.on_event(
         ev(
@@ -206,6 +206,145 @@ fn failed_compaction_ends_idle_with_a_notice() {
     r.at(cap + 5, ev("PostCompact", &json!({})));
     r.at(cap + 60, Input::Timer(Timer::Settle));
     assert_eq!(r.typed(), "/compact\r");
+}
+
+/// Requests a compaction, types it and gets its `PreCompact` at 1 s; the user
+/// then cancels it, which Claude Code reports with no event at all.
+fn cancelled(then: Then) -> Run {
+    let mut r = Run::new();
+    r.at(0, Input::Request(Request::Compact(compact(then))));
+    r.at_ms(500, Input::Timer(Timer::Enter));
+    r.at(1, ev("PreCompact", &json!({"trigger": "manual"})));
+    r.at(20, Input::Key(Key::Interrupt));
+    r
+}
+
+#[test]
+fn a_turn_after_a_cancelled_compaction_frees_the_session() {
+    let mut r = cancelled(Then::Continue);
+    let a = r.at(60, ev("UserPromptSubmit", &json!({"prompt": "compact"})));
+    assert_eq!(r.p.state(), TurnState::Busy);
+    let told = printed(&a).expect("Claude is told");
+    assert!(told.contains("cancelled"), "{told}");
+    // Asking again works, and only the new request is typed.
+    let mut again = compact(Then::Continue);
+    again.instructions = "Second.".into();
+    let reply = request(
+        &mut r.p,
+        Request::Compact(again),
+        T + Duration::from_secs(61),
+    );
+    assert!(matches!(reply, Reply::Accepted(_)), "{reply:?}");
+    r.at(62, ev("Stop", &json!({})));
+    r.at(65, Input::Timer(Timer::Settle));
+    r.at_ms(65_500, Input::Timer(Timer::Enter));
+    let a = r.at(66, ev("PreCompact", &json!({"trigger": "manual"})));
+    assert_eq!(printed(&a).as_deref(), Some("Second."));
+    // The first compaction's cap does not end the second.
+    r.at(COMPACT_CAP.as_secs() + 1, Input::Timer(Timer::CompactCap));
+    assert_eq!(r.p.state(), TurnState::Compacting);
+}
+
+#[test]
+fn a_turn_before_the_precompact_is_no_cancel() {
+    let mut r = Run::new();
+    r.at(0, Input::Request(Request::Compact(compact(Then::Continue))));
+    r.at_ms(500, Input::Timer(Timer::Enter));
+    r.at_ms(510, ev("UserPromptSubmit", &json!({"prompt": "x"})));
+    let a = r.at(5, ev("PreCompact", &json!({"trigger": "manual"})));
+    assert_eq!(printed(&a).as_deref(), Some("Keep the task."));
+}
+
+#[test]
+fn a_bare_compact_retyped_after_a_cancel_gets_the_instructions() {
+    let mut r = cancelled(Then::Continue);
+    let late = 5 * 60;
+    r.at(late, Input::Key(Key::Enter));
+    let a = r.at(late, ev("PreCompact", &json!({"trigger": "manual"})));
+    assert_eq!(printed(&a).as_deref(), Some("Keep the task."));
+    // The cap counts from the compaction that runs.
+    r.at(COMPACT_CAP.as_secs() + 1, Input::Timer(Timer::CompactCap));
+    assert_eq!(r.p.state(), TurnState::Compacting);
+    let end = COMPACT_CAP.as_secs() + 2;
+    r.at(end, ev("PostCompact", &json!({})));
+    r.at(end + 3, Input::Timer(Timer::Settle));
+    assert_eq!(
+        r.typed(),
+        "/compact\rAutopilot: compaction done. Continue the task."
+    );
+}
+
+#[test]
+fn the_users_own_instructions_after_a_cancel_drop_the_request() {
+    let mut r = cancelled(Then::Continue);
+    let a = r.at(
+        30,
+        ev(
+            "PreCompact",
+            &json!({"trigger": "manual", "custom_instructions": "keep X"}),
+        ),
+    );
+    assert_eq!(printed(&a), None);
+    r.at(40, ev("PostCompact", &json!({})));
+    r.at(100, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed(), "/compact\r", "not compacted a second time");
+}
+
+#[test]
+fn a_bare_compact_by_the_user_carries_out_the_pending_request() {
+    let mut r = Run::new();
+    r.at(0, Input::Key(Key::Other));
+    r.at(0, Input::Request(Request::Compact(compact(Then::Continue))));
+    let a = r.at(1, ev("PreCompact", &json!({"trigger": "manual"})));
+    assert_eq!(printed(&a).as_deref(), Some("Keep the task."));
+    assert!(r.p.pending().is_none());
+    r.at(5, ev("PostCompact", &json!({})));
+    r.at(60, Input::Timer(Timer::Settle));
+    assert!(!r.typed().contains("/compact"), "{}", r.typed());
+    assert!(r.typed().contains("compaction done"), "{}", r.typed());
+}
+
+#[test]
+fn a_turn_before_the_continue_message_receives_it_instead() {
+    let mut r = Run::new();
+    let mut c = compact(Then::Continue);
+    c.handoff = Some("/w/h.md".into());
+    r.compact(c);
+    // A background task finished during the compaction: its turn comes first.
+    let a = r.at(
+        11,
+        ev(
+            "UserPromptSubmit",
+            &json!({"prompt": "<task-notification>done</task-notification>"}),
+        ),
+    );
+    let told = printed(&a).expect("context for the turn");
+    assert!(
+        told.contains("Autopilot: compaction done. Read /w/h.md"),
+        "{told}"
+    );
+    r.at(2000, ev("Stop", &json!({})));
+    r.at(2003, Input::Timer(Timer::Settle));
+    assert_eq!(r.p.state(), TurnState::Idle);
+    assert_eq!(r.typed(), "/compact\r", "no stale continue message");
+}
+
+#[test]
+fn a_turn_while_the_continue_message_is_typed_leaves_it() {
+    let mut r = Run::new();
+    r.compact(compact(Then::Continue));
+    r.at(13, Input::Timer(Timer::Settle));
+    let a = r.at_ms(
+        13_200,
+        ev(
+            "UserPromptSubmit",
+            &json!({"prompt": "<task-notification>"}),
+        ),
+    );
+    assert_eq!(printed(&a), None);
+    r.at_ms(13_500, Input::Timer(Timer::Enter));
+    assert_eq!(r.typed().matches("Autopilot:").count(), 1);
+    assert!(r.typed().ends_with("task.\r"), "{}", r.typed());
 }
 
 /// A `--then wait` request for `/w/done` or pid 77, compacted; the wait is

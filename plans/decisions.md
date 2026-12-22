@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D26**. Newest first. Grep, never read whole:
+**Max: D27**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,28 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D27 · 2026-12-22 · Cancelled compactions, bare /compact, a turn before the continue
+
+**Decision.** (1) A `UserPromptSubmit` while Compacting, after
+`PreCompact`, means the compaction was cancelled: the request is dropped
+with a notice and a new one is accepted. (2) A bare `/compact` carries out
+the request whoever typed it. (3) A turn that starts before the continue
+message is typed gets it as hook context instead. **Why.** Wrapper logs of
+2026-12-21 and 22: a cancelled `/compact` sends no hook event, so requests
+were refused until the 10 min cap; a background task that finished during
+the compaction started a turn of its own, and the continue message was
+typed when that turn ended, 22 and 36 min later. A bare `/compact` from
+the user got no instructions, and the wrapper then compacted again.
+Of 106 logged compactions, the 103 that ended had no prompt inside and the
+3 that had one never ended. **Rejected.** The interrupt key as the sign
+of a cancel (it may only clear a draft); a tool event as the sign (two
+completed compactions had them); dropping the continue message when a turn starts (a short
+notification turn would leave the session stopped overnight).
+**Source.** User, 2026-12-22: "/compact happens without instruction, also
+sometimes it sends 'Autopilot: ...' message at the middle of the session
+[…] If /compact is cancelled with CTRL+C, asking for /compact again
+doesn't work".
 
 ## D26 · 2026-12-11 · A weekly threshold apart from the 5-hour one
 

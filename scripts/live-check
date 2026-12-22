@@ -9,6 +9,10 @@ Phases (default: compact and wait, in this order; the others only when named):
             the handoff.
   wait      Claude asks for a compaction with --then wait --wait-pid; nothing
             is typed while the process runs; its exit wakes Claude once.
+  cancel    Claude asks for a compaction; the check cancels it with Ctrl-C
+            once PreCompact ran; the next prompt frees the session and a
+            second request is accepted, typed, given its instructions and
+            continued.
   switch    With QUOTA_WARN_AT=N (--warn-at, required), the current account
             counts as exhausted; Claude asks for a compaction, the wrapper
             switches with the real cswap and continues, and the next turn's
@@ -52,10 +56,10 @@ ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), 
 ap.add_argument("--warn-at", type=int, help="QUOTA_WARN_AT for the session (the switch phase)")
 ap.add_argument("--dry-run", action="store_true", help="switch-back: print the plan and stop before the session")
 ap.add_argument("phases", nargs="*", metavar="phase",
-                help="compact, wait, switch, switch-back, idle, poweroff (default: compact wait)")
+                help="compact, wait, cancel, switch, switch-back, idle, poweroff (default: compact wait)")
 args = ap.parse_args()
 phases = args.phases or ["compact", "wait"]
-KNOWN = {"compact", "wait", "switch", "switch-back", "idle", "poweroff"}
+KNOWN = {"compact", "wait", "cancel", "switch", "switch-back", "idle", "poweroff"}
 if set(phases) - KNOWN:
     ap.error(f"unknown phase: {', '.join(sorted(set(phases) - KNOWN))}")
 if "switch" in phases and not args.warn_at:
@@ -280,6 +284,44 @@ if "wait" in phases:
     until(lambda: status().get("state") == "Idle", 120, "Idle again")
     time.sleep(40)
     check(typed("Autopilot: pid") == 1, "wake typed once")
+
+if "cancel" in phases:
+    with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
+        f.write("Task (the user asks for it): append a line ZETA to notes.txt, then reply DONE. Nothing else.\n")
+    with open(f"{PROJ}/.tmp/compact.md", "w") as f:
+        f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
+    ask = ("Run exactly this shell command and then end your turn with the one-word reply WAITING "
+           "(do nothing else yet: the task comes after the compaction): "
+           "claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
+    printed, continued = wlog().count("printing the request's instructions"), typed("Autopilot: compaction done")
+    accepted = wlog().count("request accepted")
+    # Something to summarize, so that the compaction lasts long enough to cancel.
+    say("Write a 600-word story about a lighthouse as your reply. Use no tools.")
+    until(lambda: "hook UserPromptSubmit" in wlog(), 60, "a first turn")
+    time.sleep(5)
+    until(lambda: status().get("state") == "Idle", 180, "Idle after the story")
+    say(ask)
+    compacts += 1
+    end = time.time() + 240
+    while time.time() < end and wlog().count("printing the request's instructions") == printed:
+        time.sleep(0.1)
+    time.sleep(1)
+    os.write(fd, b"\x03")
+    ev("pressed Ctrl-C")
+    time.sleep(8)
+    check(status().get("state") == "Compacting", "no event tells the wrapper of the cancel")
+    # Claude Code put the cancelled /compact back on the input line: the next
+    # prompt would be submitted as its instructions.
+    os.write(fd, b"\x15")
+    time.sleep(0.5)
+    say(ask)
+    compacts += 1
+    until(lambda: "cancelled before it ended" in wlog(), 30, "the next prompt shows the cancel")
+    until(lambda: wlog().count("request accepted") >= accepted + 2, 180, "the second request accepted")
+    until(lambda: wlog().count("printing the request's instructions") >= printed + 2, 180,
+          "the second /compact got its instructions")
+    until(lambda: "ZETA" in notes(), 240, "continued after the second compaction")
+    check(typed("Autopilot: compaction done") == continued + 1, "continue typed once")
 
 if "switch" in phases:
     start_account = status().get("account")

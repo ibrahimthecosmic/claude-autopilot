@@ -128,6 +128,15 @@ fn dirty_line_is_cleared_with_ctrl_u_first() {
 }
 
 #[test]
+fn an_interrupt_key_dirties_the_line() {
+    // Claude Code puts what it cancelled back on the input line.
+    let mut p = idle();
+    p.on_event(Input::Key(Key::Interrupt), T0 + SETTLE);
+    let a = ask(&mut p, T0 + Duration::from_mins(5));
+    assert_eq!(written(&a), b"\x15/compact");
+}
+
+#[test]
 fn focus_and_mouse_reports_do_not_dirty_the_line() {
     for report in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[<0;3;4M", b"\x1b[12;40R"] {
         let k = keys::classify(report);

@@ -224,7 +224,6 @@ pub struct Planner {
     awaiting: Option<typing::Awaiting>,
     next_message: Option<String>,
     active: Option<Compact>,
-    last_compact_typed_at: Option<Duration>,
     handoff_line: Option<String>,
     notices: Vec<notices::Notice>,
     context_step: Option<u64>,
@@ -279,7 +278,6 @@ impl Planner {
             awaiting: None,
             next_message: None,
             active: None,
-            last_compact_typed_at: None,
             handoff_line: None,
             notices: Vec::new(),
             context_step: None,
@@ -337,13 +335,14 @@ impl Planner {
                 self.last_key_at = Some(now);
                 self.disarm_dialog("a key from the user", &mut out);
                 self.poweroff_key(&mut out);
+                // An interrupt too: Claude Code puts the text it cancelled
+                // (a `/compact`, a prompt) back on the input line.
+                self.line_dirty = k != Key::Enter;
                 match k {
                     Key::Interrupt if self.state == TurnState::Busy => {
                         self.settle(now, "interrupt key", &mut out);
                     }
-                    Key::Interrupt => {}
-                    Key::Enter => self.line_dirty = false,
-                    Key::Other => self.line_dirty = true,
+                    Key::Interrupt | Key::Enter | Key::Other => {}
                 }
             }
             Input::Timer(Timer::Settle) => {
@@ -528,6 +527,9 @@ impl Planner {
                 self.line_dirty = false;
                 self.disarm_dialog("a message was submitted", out);
                 self.on_prompt(prompt, out);
+                if self.state == TurnState::Compacting {
+                    self.prompt_while_compacting(out);
+                }
             }
             HookKind::SessionStart {
                 source: Source::Clear,

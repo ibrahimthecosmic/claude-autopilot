@@ -179,7 +179,7 @@ fn requests_while_compacting_are_rejected() {
     );
     assert!(p.pending().is_none());
     // Events while compacting do not move the state; its end does.
-    p.on_event(ev("UserPromptSubmit", &json!({"prompt": "x"})), T0);
+    p.on_event(ev("PreToolUse", &json!({})), T0);
     assert_eq!(p.state(), TurnState::Compacting);
     p.on_event(ev("PostCompact", &json!({})), T0);
     assert_eq!(p.state(), TurnState::Settling);

@@ -130,7 +130,9 @@ fn held_while_compacting_and_cleared_after() {
         T,
     );
     assert_eq!(p.state(), TurnState::Compacting);
-    assert_eq!(on_prompt(&mut p, T), None, "held while compacting");
+    // A tool's hook can still arrive during a compaction; a prompt cannot.
+    let a = p.on_event(ev("PostToolUse", &json!({})), T);
+    assert_eq!(printed(&a), None, "held while compacting");
     p.on_event(ev("PostCompact", &json!({})), T);
     // The compaction cleared the context notice; a later snapshot below the
     // threshold raises nothing.

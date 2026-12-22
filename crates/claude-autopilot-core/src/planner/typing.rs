@@ -17,9 +17,6 @@ pub const COMPACT_REACTION: Duration = Duration::from_mins(1);
 pub const MESSAGE_REACTION: Duration = Duration::from_secs(30);
 /// A compaction running longer than this has failed.
 pub const COMPACT_CAP: Duration = Duration::from_mins(10);
-/// A manual `PreCompact` without instructions this soon after the wrapper
-/// typed `/compact` is the wrapper's.
-const OWN_COMPACT_WINDOW: Duration = Duration::from_mins(1);
 /// Clears the input line (D11): never Ctrl-C (a second one exits) or Esc
 /// Esc (opens rewind).
 const CTRL_U: u8 = 0x15;
@@ -62,12 +59,15 @@ pub(super) struct Awaiting {
     until: Duration,
 }
 
+/// How the continue message starts; no other typed message does.
+const CONTINUE_PREFIX: &str = "Autopilot: compaction done.";
+
 /// The continue message after a compaction.
 #[must_use]
 pub fn continue_message(handoff: Option<&str>) -> String {
     match handoff {
-        Some(h) => format!("Autopilot: compaction done. Read {h} and continue the task."),
-        None => "Autopilot: compaction done. Continue the task.".into(),
+        Some(h) => format!("{CONTINUE_PREFIX} Read {h} and continue the task."),
+        None => format!("{CONTINUE_PREFIX} Continue the task."),
     }
 }
 
@@ -147,7 +147,6 @@ impl Planner {
         let until = match &t.what {
             What::Compact => {
                 self.active = self.pending.take();
-                self.last_compact_typed_at = Some(now);
                 self.start_compaction(false, now, "/compact typed", out);
                 now + COMPACT_REACTION
             }
@@ -242,12 +241,11 @@ impl Planner {
         now: Duration,
         out: &mut Vec<Action>,
     ) {
-        if self
-            .awaiting
-            .as_ref()
-            .is_some_and(|a| a.what == What::Compact)
-        {
-            self.awaiting = None;
+        let receipt = self.awaiting.take_if(|a| a.what == What::Compact).is_some();
+        if self.state == TurnState::Compacting && !receipt {
+            // The one before was cancelled: the cap counts from this one.
+            self.compacting_since = now;
+            out.push(Action::SetTimer(Timer::CompactCap, now + COMPACT_CAP));
         }
         if trigger == "auto" {
             self.start_compaction(true, now, "PreCompact auto", out);
@@ -266,23 +264,32 @@ impl Planner {
             out.push(Action::Reply(Reply::Print(instructions)));
             return;
         }
-        let own = custom.is_none()
-            && self.active.is_some()
-            && self
-                .last_compact_typed_at
-                .is_some_and(|t| now.saturating_sub(t) <= OWN_COMPACT_WINDOW);
         self.start_compaction(false, now, &format!("PreCompact {trigger}"), out);
-        if own && let Some(c) = &self.active {
+        if custom.is_some() {
+            // A request already typed is not typed again (I3); one still
+            // pending waits for the next idle.
+            if let Some(c) = self.active.take() {
+                out.push(Action::Log(format!(
+                    "the user's own instructions replace {}",
+                    c.summary()
+                )));
+            }
+            out.push(Action::Log(
+                "the user's compaction: their instructions; a pending request stays".into(),
+            ));
+            return;
+        }
+        // A bare `/compact`, whoever typed it, carries out the request:
+        // without its instructions the wrapper would compact a second time.
+        if self.active.is_none() {
+            self.active = self.pending.take();
+        }
+        if let Some(c) = &self.active {
             out.push(Action::Log("printing the request's instructions".into()));
             out.push(Action::Reply(Reply::Print(c.instructions.clone())));
         } else {
-            // The user's own compaction: their instructions, and the
-            // request waits for the next idle.
-            if let Some(c) = self.active.take() {
-                self.pending = Some(c);
-            }
             out.push(Action::Log(
-                "the user's compaction: their instructions; the request stays pending".into(),
+                "the user's compaction, no request: nothing to print".into(),
             ));
         }
     }
@@ -329,6 +336,31 @@ impl Planner {
             .map_or(String::new(), |c| format!("; dropped {}", c.summary()));
         self.fail(&format!("the compaction failed ({why}){dropped}"), out);
         self.go(TurnState::Idle, "compaction failed", out);
+    }
+
+    /// A prompt was submitted while Compacting. Claude Code runs none during
+    /// a compaction and reports a cancelled one with no event, so this one
+    /// was cancelled; before its `PreCompact`, the prompt only came first.
+    pub(super) fn prompt_while_compacting(&mut self, out: &mut Vec<Action>) {
+        if self.awaiting.is_some() {
+            return;
+        }
+        if self.active.is_some() {
+            self.fail_compaction("cancelled before it ended", out);
+        } else {
+            self.compaction = None;
+            self.go(TurnState::Idle, "compaction cancelled", out);
+        }
+    }
+
+    /// The continue message, if it is due and not being typed: the turn that
+    /// is starting takes it, since typed after that turn it would be stale.
+    pub(super) fn take_continue(&mut self) -> Option<String> {
+        if self.typing.is_some() {
+            return None;
+        }
+        self.next_message
+            .take_if(|m| m.starts_with(CONTINUE_PREFIX))
     }
 
     /// The compaction cap timer.

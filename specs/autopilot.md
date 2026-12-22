@@ -284,6 +284,9 @@ The planner's view of the session, from events only:
   `PreCompact` arrives) until `PostCompact` or `SessionStart(compact)`,
   whichever comes first (the other is ignored); at most 10 min, then a
   failed compaction (below). A `StopFailure` while Compacting also fails it.
+  So does a `UserPromptSubmit` once `PreCompact` has arrived: Claude Code
+  runs no prompt during a compaction and sends no event when the user
+  cancels one (Esc, Ctrl-C), so the next prompt is the first sign of it.
   A typed compaction (the wrapper's or the user's) ends in Settling, so
   Idle follows 3 s later as after a turn; an automatic one returns to the
   state it interrupted.
@@ -309,7 +312,8 @@ re-checks.
   `ESC [ O`), mouse reports and terminal replies to queries (cursor
   position, device attributes) are passed through but do not count.
 - **Input line**: dirty from the first user key after an Enter, a
-  `UserPromptSubmit` or a clear; clean on those. When it is dirty and
+  `UserPromptSubmit` or a clear; clean on those. Esc and Ctrl-C count:
+  Claude Code puts a cancelled `/compact` back on the line. When it is dirty and
   everything else holds, the wrapper clears it with Ctrl-U (`0x15`, D11),
   then types; never Ctrl-C (a second press exits)
   or Esc Esc (opens rewind).
@@ -416,11 +420,14 @@ on compaction.
 1. A compact request is stored.
 2. When the typing rules allow: type `/compact`; state Compacting.
 3. `PreCompact`:
-   - `trigger: manual` and the wrapper typed it → print the request's
-     instructions.
-   - `trigger: manual`, typed by the user (non-null `custom_instructions`
-     or no wrapper typing in the last 60 s) → print nothing: the user's
-     compaction; the request stays pending.
+   - `trigger: manual` without `custom_instructions`, typed by the wrapper
+     or by the user → print the request's instructions; the steps below
+     follow. A request still pending, or one whose compaction was cancelled
+     with no prompt since, is carried out by it. With no request: print
+     nothing.
+   - `trigger: manual` with `custom_instructions` → print nothing: the
+     user's compaction. A pending request stays pending; one already typed
+     (its compaction was cancelled) is dropped, logged.
    - `trigger: auto` (Claude Code compacting by itself, mid-turn or idle)
      → print the pending request's instructions, which consumes it (no
      continue message: the turn is still running), or, with none pending,
@@ -433,6 +440,10 @@ on compaction.
    ("Limits"; from M4), then, for `--then continue`, type the continue message:
    `Autopilot: compaction done. Read <handoff> and continue the task.`
    (without a handoff: `Autopilot: compaction done. Continue the task.`).
+   When another turn starts first (a background task that finished during
+   the compaction, a prompt from the user), the message is not typed: that
+   turn's `UserPromptSubmit` prints it as context, with `If the user's
+   message asks for something else, that comes first.`
 5. `--then wait`: type nothing; arm the wait condition. When it fires, type
    (typing rules apply) `Autopilot: <pid N exited | PATH appeared |
    the wait timed out>. Read <handoff> and continue.` (without a handoff:
@@ -441,8 +452,10 @@ on compaction.
    meanwhile (a background task or Claude's own watcher woke it) do not
    cancel the wake: a redundant wake costs one short turn; a missed one
    costs the night. Only `request cancel` or a new request cancels it.
-6. **Failed compaction** (timeout, `StopFailure` while Compacting): log, a
-   failure notice, state Idle; the request is dropped.
+6. **Failed compaction** (timeout, `StopFailure` while Compacting,
+   cancelled): log, a failure notice, state Idle; the request is dropped,
+   and a new one is accepted. A cancelled compaction without a request (the
+   user's own, or an automatic one) is only logged.
 
 ### Limits
 
@@ -778,6 +791,7 @@ Tests are named when the milestone that builds them opens.
   `waits_out_idle_guard_after_a_key`,
   `waits_3s_after_the_last_event`, `vim_mode_blocks_typing`,
   `dirty_line_is_cleared_with_ctrl_u_first`,
+  `an_interrupt_key_dirties_the_line`,
   `focus_and_mouse_reports_do_not_dirty_the_line`,
   `text_then_enter_after_500ms_control_characters_replaced`,
   `no_reaction_is_logged_noticed_and_never_retyped`.
@@ -787,6 +801,13 @@ Tests are named when the milestone that builds them opens.
   `users_own_compact_keeps_its_instructions`,
   `auto_compaction_gets_pending_or_fallback_instructions_and_no_continue`,
   `failed_compaction_ends_idle_with_a_notice`,
+  `a_turn_after_a_cancelled_compaction_frees_the_session`,
+  `a_turn_before_the_precompact_is_no_cancel`,
+  `a_bare_compact_retyped_after_a_cancel_gets_the_instructions`,
+  `the_users_own_instructions_after_a_cancel_drop_the_request`,
+  `a_bare_compact_by_the_user_carries_out_the_pending_request`,
+  `a_turn_before_the_continue_message_receives_it_instead`,
+  `a_turn_while_the_continue_message_is_typed_leaves_it`,
   `then_wait_types_nothing_and_wakes_once`,
   `wake_survives_unrelated_turns`, `wait_times_out`,
   `wall_clock_wake_only_while_waiting`.

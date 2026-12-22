@@ -20,6 +20,7 @@ Check this table before reading code to debug.
 | `state Settling -> Busy (new prompt_id)` in the log right after a compaction, and the next typing a minute late | Claude Code's status line reports the `/compact`'s own `prompt_id` after `PostCompact`; the fake never did | The first `prompt_id` after a compaction is no turn (fixed); for anything else timing-dependent, see the entry on the fake's limits |
 | `Claude Code didn't start because this folder isn't trusted.` from a scripted session | Enter on the trust dialog chose its default, "No, exit" (D11) | Down, then Enter; `scripts/live-check` does it |
 | A live check waits for a command's output on the screen and never sees it | Claude Code folds a Bash call into "Ran 1 shell command": its output is not drawn | Have Claude redirect the output to a file and read the file (`scripts/live-check` poweroff phase) |
+| A prompt sent after a cancelled `/compact` starts another compaction (`PreCompact` with `custom_instructions` of the prompt's length) | Claude Code puts the cancelled `/compact` back on the input line, so the prompt becomes its arguments | Clear the line first (Ctrl-U), in scripts and by hand; `scripts/live-check cancel` does it |
 | New log files under `~/.local/state/claude-autopilot`, or a test that passes here and fails elsewhere | a test ran the wrapper or a client with the user's real XDG or Claude Code settings directories | Start it through the harness (`start`, `start_with`, `client`), which isolates them |
 
 ## Traps

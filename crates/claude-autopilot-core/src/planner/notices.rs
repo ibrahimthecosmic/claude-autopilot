@@ -198,7 +198,20 @@ impl Planner {
                 out.push(Action::Reply(Reply::Print(text)));
             }
             HookKind::UserPromptSubmit { .. } | HookKind::PostToolUse => {
-                if let Some(text) = self.deliver(now, out) {
+                let mut texts = Vec::new();
+                if matches!(h.kind, HookKind::UserPromptSubmit { .. })
+                    && let Some(m) = self.take_continue()
+                {
+                    out.push(Action::Log(format!(
+                        "a turn started before the continue message: given to it as context, not typed: {m}"
+                    )));
+                    texts.push(format!(
+                        "{m} If the user's message asks for something else, that comes first."
+                    ));
+                }
+                texts.extend(self.deliver(now, out));
+                if !texts.is_empty() {
+                    let text = texts.join("\n\n");
                     let v = json!({"hookSpecificOutput": {
                         "hookEventName": h.kind.name(),
                         "additionalContext": text,
