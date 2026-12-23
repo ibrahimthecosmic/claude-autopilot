@@ -199,15 +199,16 @@ impl Planner {
             }
             HookKind::UserPromptSubmit { .. } | HookKind::PostToolUse => {
                 let mut texts = Vec::new();
-                if matches!(h.kind, HookKind::UserPromptSubmit { .. })
-                    && let Some(m) = self.take_continue()
-                {
+                if let Some(m) = self.take_due_message() {
                     out.push(Action::Log(format!(
-                        "a turn started before the continue message: given to it as context, not typed: {m}"
+                        "a turn is running: given to it as context, not typed: {m}"
                     )));
-                    texts.push(format!(
-                        "{m} If the user's message asks for something else, that comes first."
-                    ));
+                    let first = if matches!(h.kind, HookKind::PostToolUse) {
+                        "This came during your turn: finish what you are doing first."
+                    } else {
+                        "If the user's message asks for something else, that comes first."
+                    };
+                    texts.push(format!("{m} {first}"));
                 }
                 texts.extend(self.deliver(now, out));
                 if !texts.is_empty() {

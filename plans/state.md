@@ -11,7 +11,8 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 - M6 done 2026-12-10: the account policy (`specs/accounts.md`, Implemented, D25); released as v0.3.0.
 - M7 done 2026-12-11: a weekly threshold apart from the 5-hour one (D26); released as v0.4.0.
 - v0.4.1 (2026-12-22, D27): cancelled compactions, bare `/compact`, a turn before the continue message.
-- Design: `specs/autopilot.md` (Implemented). Decisions D1–D27. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run.
+- Unreleased on `main` (2026-12-23, D28): no stale wake or retry message.
+- Design: `specs/autopilot.md` (Implemented). Decisions D1–D28. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run. B5, B6: two wrapped sessions and an account switch.
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12); `scripts/install-check TAG` runs the README's install line in a clean shell.
 
 ## In flight

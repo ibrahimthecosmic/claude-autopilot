@@ -420,6 +420,70 @@ fn wake_survives_unrelated_turns() {
     );
 }
 
+/// [`waiting`], with pid 77 gone while a turn runs (from 20 s).
+fn fired_during_a_turn() -> Run {
+    let (mut r, _) = waiting(Duration::from_hours(12));
+    r.at(13, Input::Timer(Timer::Settle));
+    r.at(20, ev("UserPromptSubmit", &json!({"prompt": "something"})));
+    r.at(21, ev("PreToolUse", &json!({})));
+    r.at(30, Input::PidExited(77));
+    r
+}
+
+#[test]
+fn a_new_request_drops_a_wake_that_already_fired() {
+    let mut r = fired_during_a_turn();
+    r.at(
+        31,
+        Input::Request(Request::Compact(compact(Then::Continue))),
+    );
+    let a = r.at(32, ev("PostToolUse", &json!({})));
+    assert_eq!(printed(&a), None);
+    r.at(40, ev("Stop", &json!({})));
+    r.at(43, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed(), "/compact\r/compact", "the request comes next");
+}
+
+#[test]
+fn cancel_drops_a_wake_that_already_fired() {
+    let mut r = fired_during_a_turn();
+    r.at(31, Input::Request(Request::Cancel));
+    r.at(40, ev("Stop", &json!({})));
+    r.at(43, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed(), "/compact\r");
+}
+
+#[test]
+fn a_wake_during_a_turn_is_given_to_it_not_typed_after() {
+    let mut r = fired_during_a_turn();
+    let a = r.at(32, ev("PostToolUse", &json!({})));
+    let told = printed(&a).expect("context for the turn");
+    assert!(
+        told.contains("Autopilot: pid 77 exited. Read /w/h.md and continue. This came during"),
+        "{told}"
+    );
+    let a = r.at(33, ev("PostToolUse", &json!({})));
+    assert_eq!(printed(&a), None, "given once");
+    r.at(40, ev("Stop", &json!({})));
+    r.at(43, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed(), "/compact\r", "no stale wake message");
+}
+
+#[test]
+fn a_turn_before_the_wake_message_receives_it_instead() {
+    let (mut r, _) = waiting(Duration::from_hours(12));
+    r.at(13, Input::Timer(Timer::Settle));
+    // The user is typing: the wake message is held back, then they submit.
+    r.at(20, Input::Key(Key::Other));
+    r.at(21, Input::PidExited(77));
+    let a = r.at(25, ev("UserPromptSubmit", &json!({"prompt": "do this"})));
+    let told = printed(&a).expect("context for the turn");
+    assert!(told.contains("Autopilot: pid 77 exited."), "{told}");
+    r.at(100, ev("Stop", &json!({})));
+    r.at(103, Input::Timer(Timer::Settle));
+    assert_eq!(r.typed(), "/compact\r", "no stale wake message");
+}
+
 #[test]
 fn wait_times_out() {
     let (mut r, _) = waiting(Duration::from_mins(90));

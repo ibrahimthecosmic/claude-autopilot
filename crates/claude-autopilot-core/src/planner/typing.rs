@@ -59,15 +59,12 @@ pub(super) struct Awaiting {
     until: Duration,
 }
 
-/// How the continue message starts; no other typed message does.
-const CONTINUE_PREFIX: &str = "Autopilot: compaction done.";
-
 /// The continue message after a compaction.
 #[must_use]
 pub fn continue_message(handoff: Option<&str>) -> String {
     match handoff {
-        Some(h) => format!("{CONTINUE_PREFIX} Read {h} and continue the task."),
-        None => format!("{CONTINUE_PREFIX} Continue the task."),
+        Some(h) => format!("Autopilot: compaction done. Read {h} and continue the task."),
+        None => "Autopilot: compaction done. Continue the task.".into(),
     }
 }
 
@@ -353,14 +350,13 @@ impl Planner {
         }
     }
 
-    /// The continue message, if it is due and not being typed: the turn that
-    /// is starting takes it, since typed after that turn it would be stale.
-    pub(super) fn take_continue(&mut self) -> Option<String> {
+    /// The due message, unless it is being typed. For whatever makes typing
+    /// it later stale: a turn that can take it, a new request, a cancel.
+    pub(super) fn take_due_message(&mut self) -> Option<String> {
         if self.typing.is_some() {
             return None;
         }
-        self.next_message
-            .take_if(|m| m.starts_with(CONTINUE_PREFIX))
+        self.next_message.take()
     }
 
     /// The compaction cap timer.

@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D27**. Newest first. Grep, never read whole:
+**Max: D28**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,21 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D28 · 2026-12-23 · No typed message outlives a turn that can take it
+
+**Decision.** D27 (3) covered the continue message only; it now holds for
+every message the wrapper types (wake, retry): a turn that starts first, or
+the next tool call of a turn already running, gets it as context. A new
+compact request and `request cancel` also drop one that is already due.
+**Why.** Wrapper log of 2026-12-23: a `--then wait` pid exited at 08:03 in
+the middle of a turn; Claude asked for a new compaction at 08:08:13, which
+cancelled only an armed wait, so `pid N exited. Read <handoff> and
+continue.` was typed at 08:08:21, just before that `/compact`.
+**Rejected.** Dropping a wake that fires during a turn (a turn about
+something else may end without going back to the task; a missed wake costs
+the night): with no tool call left in the turn it is still typed.
+**Source.** User, 2026-12-23: "The continution message bug appeared again."
 
 ## D27 · 2026-12-22 · Cancelled compactions, bare /compact, a turn before the continue
 

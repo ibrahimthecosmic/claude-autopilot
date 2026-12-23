@@ -436,6 +436,9 @@ impl Planner {
                 if let Some(w) = self.cancel_limit_wait() {
                     gone.push(w);
                 }
+                if let Some(m) = self.take_due_message() {
+                    gone.push(format!("the message {m:?}"));
+                }
                 if let Some(p) = self.drop_poweroff(out) {
                     gone.push(p);
                 }
@@ -478,6 +481,11 @@ impl Planner {
             msg.push_str("cancelled ");
             msg.push_str(&w);
             msg.push_str("; ");
+        }
+        if let Some(m) = self.take_due_message() {
+            out.push(Action::Log(format!(
+                "the new request drops the message {m:?}"
+            )));
         }
         msg.push_str("/compact will be typed when the session is idle");
         Reply::Accepted(msg)

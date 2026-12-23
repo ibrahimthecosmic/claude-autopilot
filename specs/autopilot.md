@@ -200,8 +200,8 @@ printed them).
 | Event | Tells the wrapper | Prints |
 | ----- | ----------------- | ------ |
 | `SessionStart` startup, resume, clear, compact, fork | session id, source | the **agent guide** (below); after `compact` also "Compacted by autopilot; read <handoff> first" when the request named one |
-| `UserPromptSubmit` | turn started | pending notices, as `additionalContext` |
-| `PreToolUse`, `PostToolUse` | turn running | `PostToolUse`: pending notices, as `additionalContext` |
+| `UserPromptSubmit` | turn started | a due message ("Compaction") and pending notices, as `additionalContext` |
+| `PreToolUse`, `PostToolUse` | turn running | `PostToolUse`: a due message and pending notices, as `additionalContext` |
 | `Stop` | turn may have ended; `stop_hook_active`, `background_tasks`, `session_crons` | when a notice is pending and `stop_hook_active` is false: `{"decision":"block","reason":<notice>}` |
 | `StopFailure` | turn ended on an API error: `error`, `error_details` | nothing |
 | `Notification` (`idle_prompt`) | the prompt has been idle about 60 s | nothing |
@@ -440,18 +440,24 @@ on compaction.
    ("Limits"; from M4), then, for `--then continue`, type the continue message:
    `Autopilot: compaction done. Read <handoff> and continue the task.`
    (without a handoff: `Autopilot: compaction done. Continue the task.`).
-   When another turn starts first (a background task that finished during
-   the compaction, a prompt from the user), the message is not typed: that
-   turn's `UserPromptSubmit` prints it as context, with `If the user's
-   message asks for something else, that comes first.`
+   **A due message** (this one, the wake message of step 5, the retry
+   message of "Limits") that is not being typed yet never outlives a turn
+   that can take it: typed after that turn it would be stale. So a turn
+   that starts first (a background task that finished during the
+   compaction, a prompt from the user) gets it as context from its
+   `UserPromptSubmit`, with `If the user's message asks for something else,
+   that comes first.`; a turn already running when it comes due gets it
+   from its next `PostToolUse`, with `This came during your turn: finish
+   what you are doing first.` Only when the turn ends without either is it
+   typed. A new compact request and `request cancel` drop it (logged).
 5. `--then wait`: type nothing; arm the wait condition. When it fires, type
    (typing rules apply) `Autopilot: <pid N exited | PATH appeared |
    the wait timed out>. Read <handoff> and continue.` (without a handoff:
    `… Continue the task.`); the first condition to fire disarms the
    others, and `status` shows the state as Waiting while one is armed. Turns that ran
    meanwhile (a background task or Claude's own watcher woke it) do not
-   cancel the wake: a redundant wake costs one short turn; a missed one
-   costs the night. Only `request cancel` or a new request cancels it.
+   cancel the wake: a redundant wake costs little; a missed one costs the
+   night. Only `request cancel` or a new request cancels it, fired or not.
 6. **Failed compaction** (timeout, `StopFailure` while Compacting,
    cancelled): log, a failure notice, state Idle; the request is dropped,
    and a new one is accepted. A cancelled compaction without a request (the
@@ -809,7 +815,11 @@ Tests are named when the milestone that builds them opens.
   `a_turn_before_the_continue_message_receives_it_instead`,
   `a_turn_while_the_continue_message_is_typed_leaves_it`,
   `then_wait_types_nothing_and_wakes_once`,
-  `wake_survives_unrelated_turns`, `wait_times_out`,
+  `wake_survives_unrelated_turns`,
+  `a_new_request_drops_a_wake_that_already_fired`,
+  `cancel_drops_a_wake_that_already_fired`,
+  `a_wake_during_a_turn_is_given_to_it_not_typed_after`,
+  `a_turn_before_the_wake_message_receives_it_instead`, `wait_times_out`,
   `wall_clock_wake_only_while_waiting`.
 - Notices and hook output (M3): `crates/claude-autopilot-core/tests/it/notices.rs`:
   `context_notice_at_threshold_and_every_further_10_percent`,
