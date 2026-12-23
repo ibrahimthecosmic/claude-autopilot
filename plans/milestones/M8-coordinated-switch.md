@@ -21,4 +21,7 @@ test; live, with the user's go-ahead: two wrapped sessions, one switch.
 - [ ] T5 Close: README, `scripts/check --all`, live check, state
 
 ## Notes
+- T5: README done; the release lane's steps green 2026-12-23, run in parallel
+  (`.tmp/logs/part{1,2,3}-latest.log`, `rel-*-latest.log`). Left: `scripts/live-check
+  --warn-at N two` (needs the user's go-ahead), then merge.
 - Each task updates `specs/autopilot.md` where it changes behaviour.

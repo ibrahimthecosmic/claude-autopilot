@@ -28,6 +28,12 @@ Phases (default: compact and wait, in this order; the others only when named):
             rank 1 and continues. Moves every session like `switch`: ask
             first. The starting account is switched back to at the end.
             --dry-run prints the plan and stops before any session.
+  two       Like `switch` (--warn-at required; no account policy, in a
+            scratch XDG_CONFIG_HOME), with a second wrapped session idle
+            beside the first: the first sees it, switches; the second learns
+            of the switch and answers its next prompt on the new account.
+            Its context is small, so it is not asked to compact (tests
+            cover that). Moves every session: ask first.
   idle      With nothing to do, the wrapper and its leader each use no
             CPU over 60 s (utime + stime in /proc do not move) and have an
             RSS under 5 MB (I6).
@@ -56,14 +62,14 @@ ap.add_argument("--dir", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), 
 ap.add_argument("--warn-at", type=int, help="QUOTA_WARN_AT for the session (the switch phase)")
 ap.add_argument("--dry-run", action="store_true", help="switch-back: print the plan and stop before the session")
 ap.add_argument("phases", nargs="*", metavar="phase",
-                help="compact, wait, cancel, switch, switch-back, idle, poweroff (default: compact wait)")
+                help="compact, wait, cancel, switch, switch-back, two, idle, poweroff (default: compact wait)")
 args = ap.parse_args()
 phases = args.phases or ["compact", "wait"]
-KNOWN = {"compact", "wait", "cancel", "switch", "switch-back", "idle", "poweroff"}
+KNOWN = {"compact", "wait", "cancel", "switch", "switch-back", "two", "idle", "poweroff"}
 if set(phases) - KNOWN:
     ap.error(f"unknown phase: {', '.join(sorted(set(phases) - KNOWN))}")
-if "switch" in phases and not args.warn_at:
-    ap.error("the switch phase needs --warn-at below the current account's highest window")
+if {"switch", "two"} & set(phases) and not args.warn_at:
+    ap.error("the switch and two phases need --warn-at below the current account's highest window")
 
 CSWAP_BIN = os.environ.get("CSWAP", "cswap")
 back = None
@@ -138,6 +144,9 @@ if back:
     os.makedirs(f"{BASE}/xdg/claude-autopilot")
     with open(f"{BASE}/xdg/claude-autopilot/accounts", "w") as f:
         f.write(back["policy"])
+if "two" in phases:
+    # The user's policy file has thresholds of its own: --warn-at must win.
+    env["XDG_CONFIG_HOME"] = f"{BASE}/xdg"
 env.setdefault("TERM", "xterm-256color")
 FAKE_BIN = f"{BASE}/bin"
 SYSTEMCTL_CALLS = f"{BASE}/systemctl.calls"
@@ -363,6 +372,83 @@ if "switch" in phases:
         if start_account is not None:
             r = subprocess.run([os.environ.get("CSWAP", "cswap"), "switch", str(start_account)],
                                capture_output=True, text=True)
+            ev(f"switched back to account {start_account}: exit {r.returncode}")
+        else:
+            ev("the starting account was unknown: not switched back; check `cswap status`")
+
+if "two" in phases:
+    start_account = status().get("account")
+    ev(f"current account: {start_account}")
+    # The second session, never exhausted itself, in the same (trusted) folder.
+    STATE_B = f"{BASE}/state-b"
+    pid_b, fd_b = pty.fork()
+    if pid_b == 0:
+        os.chdir(PROJ)
+        os.execve(f"{REPO}/target/release/claude-autopilot",
+                  ["claude", "--model", args.model, "--allowedTools", "Bash", "Read", "Write", "Edit"],
+                  {**env, "XDG_STATE_HOME": STATE_B, "QUOTA_WARN_AT": "100"})
+    fcntl.ioctl(fd_b, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+
+    def drain_b():
+        with open(f"{BASE}/pty-b.out", "wb") as f:
+            while True:
+                try:
+                    d = os.read(fd_b, 65536)
+                except OSError:
+                    return
+                if not d:
+                    return
+                f.write(d)
+                f.flush()
+
+    threading.Thread(target=drain_b, daemon=True).start()
+
+    def log_b():
+        d = f"{STATE_B}/claude-autopilot"
+        fs = os.listdir(d) if os.path.isdir(d) else []
+        return open(f"{d}/{fs[0]}").read() if fs else ""
+
+    def say_b(msg):
+        os.write(fd_b, msg.encode())
+        time.sleep(0.7)
+        os.write(fd_b, b"\r")
+
+    try:
+        until(lambda: "adopted" in log_b(), 60, "second session adopted")
+        time.sleep(5)
+        say_b("Reply with the single word READY and nothing else.")
+        until(lambda: "state Settling -> Idle" in log_b().split("prompt_len")[-1] and "prompt_len" in log_b(),
+              180, "the second session is idle after a turn")
+        with open(f"{PROJ}/.tmp/handoff.md", "w") as f:
+            f.write("Task (the user asks for it): append a line THETA to notes.txt, then reply DONE. Nothing else.\n")
+        with open(f"{PROJ}/.tmp/compact.md", "w") as f:
+            f.write("Keep: the task is in .tmp/handoff.md, which is authoritative. Drop: everything else.\n")
+        say("Reply with the single word READY and nothing else.")
+        until(lambda: status().get("state") == "Idle"
+              and (status().get("snapshot") or {}).get("seven_day", {}).get("used_percentage") is not None,
+              180, "a snapshot with usage figures")
+        say("Run exactly this shell command and then end your turn with the one-word reply WAITING "
+            "(do nothing else yet: the task comes after the compaction): claude-autopilot request compact --file .tmp/compact.md --handoff .tmp/handoff.md")
+        compacts += 1
+        until(lambda: typed("/compact") >= compacts, 240, "/compact typed")
+        until(lambda: "gathering over: every session is ready" in wlog(), 240, "the first session gathered the second")
+        until(lambda: "switched from account" in wlog(), 240, "the first session switched accounts")
+        until(lambda: "by another session's wrapper" in log_b(), 30, "the second session learned of it")
+        until(lambda: "THETA" in notes(), 240, "the first session continued")
+        check("typing \"Autopilot" not in log_b(), "nothing typed into the idle second session")
+        say_b("Append a line KAPPA to notes.txt, then reply DONE.")
+        until(lambda: "KAPPA" in notes(), 240, "the second session works on the new account")
+        check("failure:" not in log_b(), "no failure in the second session")
+    finally:
+        try:
+            say_b("/exit")
+            time.sleep(5)
+            if not os.waitpid(pid_b, os.WNOHANG)[0]:
+                os.kill(pid_b, signal.SIGTERM)
+        except OSError:
+            pass
+        if start_account is not None:
+            r = subprocess.run([CSWAP_BIN, "switch", str(start_account)], capture_output=True, text=True)
             ev(f"switched back to account {start_account}: exit {r.returncode}")
         else:
             ev("the starting account was unknown: not switched back; check `cswap status`")
