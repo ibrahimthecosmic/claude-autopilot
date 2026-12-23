@@ -1,6 +1,6 @@
 # Decisions
 
-**Max: D28**. Newest first. Grep, never read whole:
+**Max: D29**. Newest first. Grep, never read whole:
 `grep -n '^## D' plans/decisions.md` lists them, `grep -n -A6 '^## D12 '`
 shows one. Entry format (`backlog` skill "Decisions"):
 
@@ -11,6 +11,21 @@ shows one. Entry format (`backlog` skill "Decisions"):
 convince someone in a year>. **Rejected.** <alternatives and why not>.
 **Source.** <user's words with the date, a backlog item, a spec section>.
 ```
+
+## D29 · 2026-12-23 · Sessions gather before an account switch
+
+**Decision.** Before a switch every wrapped session with a large context
+is asked for a handoff and a compaction, for at most 10 min; then one
+wrapper switches. State is shared through files, with no leader. **Why.** A
+switch moves every session, and a moved context is read again in full: about
+1% of a 5-hour window for 70k tokens in the logs, against 0.3% for a
+compaction (141 of them, median 38 s). **Rejected.** A coordinator process or
+leader (its crash strands the rest); an account per session (cswap has
+none, and copied logins revoke each other); a bare `/compact` typed into
+idle sessions. **Source.** User, 2026-12-23: "once all sessions settled,
+then switch the account and tell all sessions to continue"; "can't we ask
+it to request /compact after writing handoff instead of directly running
+/compact? Everything else is fine."
 
 ## D28 · 2026-12-23 · No typed message outlives a turn that can take it
 

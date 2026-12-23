@@ -17,7 +17,7 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 
 ## In flight
 
-- None.
+- M8, coordinated switch: branch `m8-coordinated-switch`, `plans/milestones/M8-coordinated-switch.md`, spec `specs/switching.md` (D29).
 
 ## Next
 
