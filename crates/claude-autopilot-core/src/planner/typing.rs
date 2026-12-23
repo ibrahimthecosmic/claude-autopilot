@@ -311,6 +311,7 @@ impl Planner {
                     self.next_message = Some(continue_message(req.handoff.as_deref()));
                 }
                 Then::Wait => self.arm_wait(req, now, out),
+                Then::Stop => {}
             }
             // Holds what was just queued until it is done (D4: compact on
             // the old account, then switch).

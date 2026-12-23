@@ -11,7 +11,7 @@ learns of another's switch (B5, B6). Contract: `specs/switching.md`.
 test; live, with the user's go-ahead: two wrapped sessions, one switch.
 
 ## Tasks
-- [ ] T1 `--then stop` — done when its test passes; touches core
+- [x] T1 `--then stop` — done when its test passes; touches core
 - [ ] T2 Peer state in the planner: want, ready, hold, asks, deadline —
   done when the `it::gather` core tests pass; touches core
 - [ ] T3 Switch record: account, dialog, shared bound (B5, B6) — done when

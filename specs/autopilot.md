@@ -345,11 +345,12 @@ directory, as for any shell command; the CLI sends them absolute (D16).
 Durations (`--timeout`, and the configuration's) are a number with `s`,
 `m` or `h`, or a plain number of seconds.
 
-- `request compact [--then continue|wait] [--wait-pid N] [--wait-file
+- `request compact [--then continue|wait|stop] [--wait-pid N] [--wait-file
   PATH] [--timeout DUR] [--handoff PATH] (--file F | stdin)`: compact with
   the instructions in F (≤ 10,000 characters, Claude Code's cap for
   `PreCompact` output; longer → rejected). `--then continue` (default)
-  types the continue message after compaction; `--then wait` does not.
+  types the continue message after compaction; `--then wait` does not; `--then stop`
+  neither types nor waits (`specs/switching.md` "`--then stop`").
   `--wait-pid`/`--wait-file` require `--then wait`. `--wait-pid`: the CLI
   opens a pidfd for N at request time and passes it over the socket
   (`SCM_RIGHTS`), so pid reuse cannot fool the wait; N already gone →

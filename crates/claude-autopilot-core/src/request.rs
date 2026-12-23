@@ -25,6 +25,8 @@ pub enum Then {
     Continue,
     /// Type nothing; wake on the wait condition.
     Wait,
+    /// Type nothing, wait for nothing: the session had no task running.
+    Stop,
 }
 
 impl Then {
@@ -32,6 +34,7 @@ impl Then {
         match self {
             Then::Continue => "continue",
             Then::Wait => "wait",
+            Then::Stop => "stop",
         }
     }
 }
@@ -101,6 +104,7 @@ impl Compact {
         let then = match v.get("then")?.as_str()? {
             "continue" => Then::Continue,
             "wait" => Then::Wait,
+            "stop" => Then::Stop,
             _ => return None,
         };
         let wait_pid = match v.get("wait_pid") {
@@ -265,7 +269,8 @@ fn parse_compact(
                 then = Some(match value()?.as_str() {
                     "continue" => Then::Continue,
                     "wait" => Then::Wait,
-                    v => return Err(UsageError(format!("--then {v:?}: continue or wait"))),
+                    "stop" => Then::Stop,
+                    v => return Err(UsageError(format!("--then {v:?}: continue, wait or stop"))),
                 });
             }
             "--wait-pid" => {
