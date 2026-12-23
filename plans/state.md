@@ -11,13 +11,13 @@ being true: history lives in git, `plans/decisions.md` and `plans/archive/`.
 - M6 done 2026-12-10: the account policy (`specs/accounts.md`, Implemented, D25); released as v0.3.0.
 - M7 done 2026-12-11: a weekly threshold apart from the 5-hour one (D26); released as v0.4.0.
 - v0.4.1 (2026-12-22, D27): cancelled compactions, bare `/compact`, a turn before the continue message.
-- Unreleased on `main` (2026-12-23, D28): no stale wake or retry message.
-- Design: `specs/autopilot.md` (Implemented). Decisions D1–D28. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run.
+- M8 done 2026-12-23: sessions gather before an account switch (`specs/switching.md`, D29); with the stale wake and retry fix (D28) it is v0.4.2.
+- Design: `specs/autopilot.md` (Implemented). Decisions D1–D29. Backlog: B2 (auto-continue from `--settings`: answered at the first real limit, D19), B3 (retype a lost command: waits for a real drop, D23). B4 answered by the M6 live run.
 - Repository on GitHub, public: ibrahimthecosmic/claude-autopilot; CI in `.github/workflows/ci.yml`, releases on a `v*` tag (`release.yml`) feed `install.sh` (D12); `scripts/install-check TAG` runs the README's install line in a clean shell.
 
 ## In flight
 
-- M8, coordinated switch: branch `m8-coordinated-switch`, `plans/milestones/M8-coordinated-switch.md`, spec `specs/switching.md` (D29).
+- None.
 
 ## Next
 

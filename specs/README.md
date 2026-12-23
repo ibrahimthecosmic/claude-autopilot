@@ -14,7 +14,7 @@ skill. Template: `specs/TEMPLATE.md`.
 | ---- | ------ | --------- | ------ |
 | [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Implemented |
 | [accounts.md](accounts.md) | the account policy (ranked, quota and excluded accounts, thresholds per account), switch-back, the policy file and the accounts screen | M6 | Implemented |
-| [switching.md](switching.md) | several wrapped sessions and one account: gathering before a switch, the peer files, the switch record | M8 | Accepted |
+| [switching.md](switching.md) | several wrapped sessions and one account: gathering before a switch, the peer files, the switch record | M8 | Implemented |
 
 Statuses: Draft → Accepted (reviewed, questions resolved; code may start) →
 Implemented (shipped; *Built:* notes record deviations) → Superseded (names
