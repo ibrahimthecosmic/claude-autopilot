@@ -12,6 +12,7 @@
 mod check;
 mod dialog;
 mod failures;
+mod gather;
 mod limits;
 mod notices;
 mod policy;
@@ -22,6 +23,10 @@ mod waits;
 pub use check::{CYCLE_MAX, LOCK_RETRY, LOCK_WAIT, SWITCH_MAX, SWITCH_WINDOW};
 pub use dialog::{DIALOG_CAP, DOWNS_MAX, QUIET, UPS_MAX};
 pub use failures::{RETRY_DELAYS, retry_message};
+pub use gather::{
+    CACHE_LIFE, GATHER_CHECK, GATHER_CONTEXT, GATHER_KEYS, GATHER_MAX, Peer, PeerState,
+    SwitchRecord, Want,
+};
 pub use limits::Cswap;
 pub use notices::{NOTICE_GAP, NOTICE_MAX, agent_guide};
 pub use poweroff::can_power_off;
@@ -103,6 +108,8 @@ pub enum Timer {
     Dialog,
     /// The poweroff countdown ends.
     Poweroff,
+    /// While gathering: read the peers' locks again.
+    Gather,
 }
 
 /// A user keystroke, as far as the turn state cares.
@@ -152,6 +159,13 @@ pub enum Input {
     PoweredOff(Result<(), String>),
     /// The account policy file was read (at start, and on every change).
     Policy(crate::policy::PolicyRead),
+    /// The other live wrappers (on every change, and the answer to
+    /// [`Action::ReadPeers`]).
+    Peers(Vec<Peer>),
+    /// Another wrapper switched the account.
+    Switched(SwitchRecord),
+    /// At start: every wrapper's switches of the last hour.
+    SwitchTimes(Vec<Duration>),
 }
 
 /// What the planner asks the wrapper to do.
@@ -189,6 +203,12 @@ pub enum Action {
     /// Run `systemctl poweroff`; the result comes back as
     /// [`Input::PoweredOff`].
     PowerOff,
+    /// Replace this wrapper's peer file.
+    Publish(PeerState),
+    /// Read the peers; the answer comes back as [`Input::Peers`].
+    ReadPeers,
+    /// Tell the peers of a switch just made.
+    RecordSwitch(SwitchRecord),
 }
 
 /// A running compaction: how it started, and the state it interrupted.
@@ -235,6 +255,7 @@ pub struct Planner {
     policy: policy::PolicyState,
     /// The rejection reason last raised as a failure notice.
     policy_noticed: Option<String>,
+    gather: gather::Gather,
 }
 
 impl Default for Planner {
@@ -288,6 +309,7 @@ impl Planner {
             poweroff: poweroff::Poweroff::None,
             policy: policy::PolicyState::None,
             policy_noticed: None,
+            gather: gather::Gather::default(),
         }
     }
 
@@ -388,7 +410,12 @@ impl Planner {
             Input::Logind(result) => self.on_logind(&result, now, &mut out),
             Input::PoweredOff(result) => self.on_powered_off(result, &mut out),
             Input::Policy(read) => self.on_policy(read, &mut out),
+            Input::Peers(peers) => self.gather.peers = peers,
+            Input::Switched(r) => self.on_switched(r, &mut out),
+            Input::SwitchTimes(t) => self.limits.switches = t,
+            Input::Timer(Timer::Gather) => self.on_gather_timer(&mut out),
         }
+        self.gather_tick(now, &mut out);
         self.try_type(now, &mut out);
         self.poweroff_tick(now, &mut out);
         out
@@ -400,6 +427,8 @@ impl Planner {
         let state = if self.state == TurnState::Idle
             && (self.wait.is_some()
                 || self.limit_wait_until().is_some()
+                || self.held_for_switch()
+                || self.limits_hold()
                 || self.poweroff_counting())
         {
             "Waiting".to_owned()
@@ -436,6 +465,9 @@ impl Planner {
                 if let Some(w) = self.cancel_limit_wait() {
                     gone.push(w);
                 }
+                if let Some(g) = self.cancel_gather(out) {
+                    gone.push(g);
+                }
                 if let Some(m) = self.take_due_message() {
                     gone.push(format!("the message {m:?}"));
                 }
@@ -471,6 +503,7 @@ impl Planner {
         out.push(Action::Log(format!("request accepted: {}", c.summary())));
         self.clear_notice(notices::Kind::Context, "the compact request arrived", out);
         self.clear_notice(notices::Kind::Quota, "the compact request arrived", out);
+        self.clear_notice(notices::Kind::Switch, "the compact request arrived", out);
         let mut msg = String::new();
         if let Some(old) = self.pending.replace(c) {
             out.push(Action::Log(format!("request replaced: {}", old.summary())));
@@ -649,6 +682,7 @@ impl Planner {
             gone.push(p);
         }
         self.typing = None;
+        self.gather.ask = None;
         self.awaiting = None;
         self.compaction = None;
         self.notices.clear();

@@ -52,30 +52,4 @@ the deadline does not prove "not received" for messages either.
 better receipt to probe is the `idle_prompt` notification (fires only
 once the prompt has sat idle, by when a received prompt is written).
 
-### B5 — Another wrapper's switch can leave this session at the account-move dialog
-
-Type: gap · Area: `specs/autopilot.md` "Limits" · Added 2026-12-23
-
-The dialog is answered only after a switch this wrapper made
-(`planner/check.rs` `arm_dialog`). `cswap` is per user, so with two wrapped
-sessions a switch by one moves the other too; if that session's pair is not
-in `approvedAccountMoves`, its next typed message waits behind the dialog,
-gets no reaction in 30 s and the session stops. Read from the code, not yet
-seen live. Candidate: record switches made by wrappers in the runtime
-directory (from, to, time) and arm the dialog for one found there; the
-user's own `cswap switch` stays theirs (I1).
-
-### B6 — A switch by another wrapper is noticed only when this one looks exhausted
-
-Type: bug · Area: `specs/autopilot.md` "Limits" · Added 2026-12-23
-
-A check that finds the account not exhausted runs no `cswap status`
-(`planner/check.rs` `account_check`), so after another wrapper's switch
-this one keeps the old account, with its threshold and rank. When the new
-account is exhausted, the check then reads the change, takes the exhaustion
-for the old account's and does not switch: one more compaction, or one
-rate-limited `/compact`, before it does. Read from the code, not yet seen
-live. Candidate: the record of B5, watched with inotify, fed to the planner
-as a switch not its own.
-
 ## Parked

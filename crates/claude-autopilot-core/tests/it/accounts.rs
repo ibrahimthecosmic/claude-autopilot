@@ -177,6 +177,33 @@ fn switch_back_after_compaction_when_the_higher_account_reset() {
 }
 
 #[test]
+fn a_switch_back_asks_nobody() {
+    use claude_autopilot_core::planner::{Input as I, Peer, PeerState};
+    let peer = |light| {
+        I::Peers(vec![Peer {
+            pid: 20,
+            state: Some(PeerState {
+                light,
+                ..PeerState::default()
+            }),
+        }])
+    };
+    // A peer with a large context puts it off, unasked.
+    let mut r = on(4, Some("a1@x ranked\na4@x ranked\n"), 20.0);
+    r.feed(peer(false));
+    r.compact(compact(Then::Continue));
+    let a = r.feed(Input::Wall(SOON));
+    assert!(!has(&a, &Action::Lock), "{a:?}");
+    assert!(!a.iter().any(|x| matches!(x, Action::Publish(_))), "{a:?}");
+    assert!(r.idle().starts_with("Autopilot: compaction done."));
+    // A small one does not.
+    let mut r = on(4, Some("a1@x ranked\na4@x ranked\n"), 20.0);
+    r.feed(peer(true));
+    r.compact(compact(Then::Continue));
+    assert!(has(&r.feed(Input::Wall(SOON)), &Action::Lock));
+}
+
+#[test]
 fn no_list_while_the_higher_account_has_not_reset() {
     // Rank 1 exhausted: the check moves to rank 2 and learns when 1 frees.
     let mut r = on(1, Some("a1@x ranked\na4@x ranked\n"), 95.0);

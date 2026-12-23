@@ -12,11 +12,11 @@ test; live, with the user's go-ahead: two wrapped sessions, one switch.
 
 ## Tasks
 - [x] T1 `--then stop` — done when its test passes; touches core
-- [ ] T2 Peer state in the planner: want, ready, hold, asks, deadline —
+- [x] T2 Peer state in the planner: want, ready, hold, asks, deadline —
   done when the `it::gather` core tests pass; touches core
-- [ ] T3 Switch record: account, dialog, shared bound (B5, B6) — done when
+- [x] T3 Switch record: account, dialog, shared bound (B5, B6) — done when
   its two core tests pass; touches core
-- [ ] T4 Peer files, locks, inotify, wired to the planner — done when
+- [x] T4 Peer files, locks, inotify, wired to the planner — done when
   `two_sessions_compact_then_one_switch` passes; touches both crates
 - [ ] T5 Close: README, `scripts/check --all`, live check, state
 

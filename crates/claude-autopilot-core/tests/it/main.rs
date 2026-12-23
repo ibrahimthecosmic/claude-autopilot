@@ -4,6 +4,7 @@ mod accounts;
 mod compaction;
 mod config;
 mod dialog;
+mod gather;
 mod launch;
 mod limits;
 mod notices;

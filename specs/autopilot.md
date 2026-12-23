@@ -524,15 +524,17 @@ continue message, and on a limit failure):
   `--then wait` (its wake message is typed only once the limit wait has
   ended too), and for a limit failure the steps below. The texts do not
   change: Claude reads the account in `status` if it needs it.
-- Bounds: at most 6 switches per hour, and at most 3 consecutive limit
+- Bounds: at most 6 switches per hour (all wrappers together, `specs/switching.md`), and at most 3 consecutive limit
   cycles (account checks that found the account exhausted) without a
   completed turn (`Stop`) in between; beyond either, log, failure notice,
   stop acting on limits until a turn completes.
+- With other wrapped sessions running, the check first **gathers** them:
+  each compacts before the account moves (`specs/switching.md`).
 - One wrapper switches at a time: a per-user lock (`<runtime dir>/switch.lock`,
   `flock`, non-blocking) is held from reading the current account to the
   end of the switch. Held by another wrapper → try again every 1 s; after
   2 min, a failure notice. cswap is per user, so another wrapper's
-  sessions move too; each notices it at its next account check.
+  sessions move too: the switch record tells them.
 - `request cancel` also ends a limit wait (the continue is not typed).
 
 **The account-move dialog** (D20). After a switch, Claude Code (2.1.340)
@@ -562,7 +564,8 @@ and Up (`ESC [ A`) move it.
   `SD`, `IL`, `DL`, and index and reverse index at its edges), save and
   restore cursor, the alternate screen (cleared on entry and exit); every
   other sequence is skipped.
-- **Armed** from a switch the wrapper made until the next
+- **Armed** from a switch made by this wrapper, or by another one
+  (`specs/switching.md` "After another wrapper's switch"), until the next
   `UserPromptSubmit`, a user key, a failure, or 60 s after the dialog was
   first seen. Unarmed, the screen is never read (I1): a dialog after the
   user's own switch is the user's.
@@ -705,8 +708,8 @@ is logged as `QUOTA_WEEKLY_WARN_AT=QUOTA_WARN_AT (default)`).
   dropped; logged.
 - No snapshot yet → no quota decisions; a limit failure still triggers the
   account check with `cswap list`.
-- Two wrappers → independent sockets; account switches serialized by the
-  lock; each logs foreign switches.
+- Two wrappers → independent sockets; they gather before a switch, and each
+  hears of the other's (`specs/switching.md`).
 - Claude Code updates itself mid-session → the running session is
   unaffected; the wrapper validates fields and fails safe on anything it
   does not recognise. The wrapper is installed by alias or an earlier

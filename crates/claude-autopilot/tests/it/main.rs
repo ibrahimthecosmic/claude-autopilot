@@ -3,6 +3,7 @@
 mod accounts;
 mod channel;
 mod compaction;
+mod gather;
 mod harness;
 mod limits;
 mod passthrough;

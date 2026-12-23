@@ -86,7 +86,11 @@ impl Planner {
         {
             return;
         }
-        let what = if let Some(m) = &self.next_message {
+        let due = self
+            .next_message
+            .as_ref()
+            .filter(|_| !self.held_for_switch());
+        let what = if let Some(m) = self.gather.ask.as_ref().or(due) {
             What::Message(m.clone())
         } else if self.pending.is_some() {
             What::Compact
@@ -147,8 +151,12 @@ impl Planner {
                 self.start_compaction(false, now, "/compact typed", out);
                 now + COMPACT_REACTION
             }
-            What::Message(_) => {
-                self.next_message = None;
+            What::Message(m) => {
+                if self.gather.ask.as_ref() == Some(m) {
+                    self.gather.ask = None;
+                } else {
+                    self.next_message = None;
+                }
                 now + MESSAGE_REACTION
             }
         };
@@ -298,6 +306,8 @@ impl Planner {
             from: TurnState::Idle,
         });
         self.context_step = None;
+        self.gather_compacted(now);
+        self.clear_notice(super::notices::Kind::Switch, "compacted", out);
         self.clear_notice(super::notices::Kind::Context, "compacted", out);
         self.clear_notice(super::notices::Kind::Quota, "compacted", out);
         // The status line's next `prompt_id` is the `/compact`'s own,

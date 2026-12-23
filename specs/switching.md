@@ -36,10 +36,13 @@ In `<runtime dir>/peers/` (0700):
   **live** while the lock is held.
 - `<pid>.json`: written to a temporary name and renamed, on change only:
   `{"v":1,"want":{"from":<slot>,"since":<boottime ms>}|null,
-  "ready":[<pid of a wanter>,<its since>]…}`; at most 64 KiB, 64 entries.
+  "light":<bool>,"ready":[[<pid of a wanter>,<its since>]…]}`; at most 64 KiB, 64 entries.
 - `switch.json`: the **switch record**, replaced under the switch lock:
-  `{"v":1,"seq":N,"from":A,"to":B,"by":<pid>,"times":[<boottime ms>…]}`,
+  `{"v":1,"seq":N,"to":B,"email":<B's>|null,"by":<pid>,"times":[<boottime ms>…]}`,
   `times` holding the switches of the last hour.
+
+`light`: the context is below `GATHER_CONTEXT`, or unknown because no turn
+has run yet.
 
 Each wrapper watches the directory with inotify. A wrapper removes its own
 files at exit, and those of a dead peer when it finds the lock free. A
@@ -53,14 +56,13 @@ switches alone, as before M8. At most 64 peers are read.
    step 4 at once.
 2. A live peer on the same account answers a want by listing it in
    `ready` as soon as it is **ready**:
-   - its context is below `GATHER_CONTEXT`, or unknown because no turn has
-     run yet; or
+   - it is `light`; or
    - it compacted after the want's `since`; or
    - it is Idle or Waiting and its last turn ended over `CACHE_LIFE` ago
      (its cache is gone: compacting first saves nothing); or
    - it is a wanter itself; or
    - `request cancel` ran in it since the want.
-3. A peer that is not ready is asked once per want:
+3. A peer that is not ready is asked once while a want lasts:
    - Busy → a notice: `Autopilot: another session is about to switch the
      account for all sessions. Park the current step, write the handoff,
      then run claude-autopilot request compact --file <instructions>; you
@@ -69,25 +71,29 @@ switches alone, as before M8. At most 64 peers are read.
      rules: `Autopilot: another session is about to switch the account for
      all sessions. Start no new work: write the handoff, then run
      claude-autopilot request compact --then stop --file <instructions>.`
+     With a due message, it asks for a plain `request compact` instead
+     (`you continue after the switch`); with a wait armed, for `--then
+     wait` with the same condition, since a new request cancels the wait.
    - Compacting, or a compact request pending → nothing.
 4. When every live peer is ready, or `GATHER_MAX` after `since`, the
    wanter goes on with the account check (`specs/autopilot.md` "Limits"):
    lock, `cswap status`, `cswap list`, choice. The list is read after
    gathering, so it is fresh. A peer without a readable file is not ready.
-5. After `cswap switch` the wanter writes the switch record, then clears
-   its want, then releases the lock. A check that ends without a switch
+5. After `cswap switch` the wanter writes the switch record, then releases
+   the lock and clears its want. A check that ends without a switch
    clears the want too.
 
 While any live peer wants a switch from this session's account, a ready
 session types nothing but a pending `/compact`: due messages and wakes
-stay due, and the poweroff countdown does not run. Turns the user or a
+stay due (a request drops a due message, as always), and the poweroff countdown does not run. Turns the user or a
 background task starts are not stopped. It is released when no such want is
 left. While gathering, a wrapper re-checks the locks every `GATHER_CHECK`
 (a crash sends no event).
 
-**No gathering**: a `rate_limit` failure switches at once (`/compact`
-needs quota). A switch-back is not urgent: it happens only if every live
-peer is ready when it is due, asks nobody, and otherwise waits for the next
+`request cancel` in the wanter ends its check. **No gathering**: a
+`rate_limit` failure switches at once (`/compact` needs quota), also one
+while gathering. A switch-back is not urgent: it happens only if every live
+peer is `light` when it is due, asks nobody, and otherwise waits for the next
 account check.
 
 ### After another wrapper's switch
@@ -141,7 +147,8 @@ Core tests in `claude-autopilot-core` `it::gather`:
 - `a_busy_peer_gets_a_notice_once`, `an_idle_peer_is_asked_to_hand_off`,
   `recent_keys_keep_an_idle_peer_unasked`, `a_cold_peer_is_ready`
 - `a_ready_peer_types_nothing_until_released`,
-  `then_stop_types_nothing_after_the_compaction`
+  `then_stop_types_nothing_after_the_compaction` (in `it::compaction`),
+  `a_due_message_or_a_wait_survives_the_gathering`
 - `a_rate_limit_does_not_gather`, `a_switch_back_asks_nobody`,
   `cancel_leaves_the_gathering`
 - `a_recorded_switch_moves_the_account_and_arms_the_dialog`,
