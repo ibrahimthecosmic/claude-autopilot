@@ -14,6 +14,7 @@ skill. Template: `specs/TEMPLATE.md`.
 | ---- | ------ | --------- | ------ |
 | [autopilot.md](autopilot.md) | the wrapper, control socket, hooks, status line, requests, notices, planner, compaction, quota and account switching, waits, poweroff, configuration | M1–M5 | Implemented |
 | [accounts.md](accounts.md) | the account policy (ranked, quota and excluded accounts, thresholds per account), switch-back, the policy file and the accounts screen | M6 | Implemented |
+| [switching.md](switching.md) | several wrapped sessions and one account: gathering before a switch, the peer files, the switch record | M8 | Implemented |
 
 Statuses: Draft → Accepted (reviewed, questions resolved; code may start) →
 Implemented (shipped; *Built:* notes record deviations) → Superseded (names
@@ -77,6 +78,11 @@ alike: one term, one meaning.
 | accounts screen | `claude-autopilot accounts`, the full-screen policy editor |
 | available-at | when an exhausted account's limiting windows all reset |
 | account-move dialog | Claude Code's two prompts after an account change, answered by the wrapper only after its own switch |
+| gathering | wrappers getting their sessions compacted before one of them switches the account |
+| peer / live | another wrapper of this user / one whose lock file is held |
+| wanter | a wrapper whose account check waits to switch |
+| ready | a peer that a switch may move now |
+| switch record | the last switch made by a wrapper, read by the others |
 | screen | the wrapper's grid of the session's terminal cells, fed every output byte |
 | continue message | the text typed after compaction so Claude resumes |
 | wait condition | a pid exit, a file appearing or a timeout that wakes a waiting session |
@@ -91,4 +97,5 @@ Each fact below is written in one spec only; others point to it.
 | Hook events, control protocol, requests, notices | `specs/autopilot.md` "Design" |
 | Configuration keys and defaults | `specs/autopilot.md` "Configuration" |
 | The policy file's format and the account choice | `specs/accounts.md` |
+| Coordination between wrappers | `specs/switching.md` |
 | User-facing usage | `README.md` (points to the spec for details) |

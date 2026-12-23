@@ -270,7 +270,8 @@ impl Planner {
             && self.compaction.is_none()
             && self.wait.is_none()
             && !self.limits_hold()
-            && self.dialog.is_none()
+            && !self.held_for_switch()
+            && !self.dialog_showing()
             && self.retry_due().is_none()
             && self.background_tasks + self.session_crons == 0
     }

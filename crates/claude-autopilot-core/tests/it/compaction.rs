@@ -420,6 +420,18 @@ fn wake_survives_unrelated_turns() {
     );
 }
 
+#[test]
+fn then_stop_types_nothing_after_the_compaction() {
+    let mut r = Run::new();
+    let sent = compact(Then::Stop);
+    assert_eq!(Compact::from_json(&sent.to_json()), Some(sent.clone()));
+    r.compact(sent);
+    r.at(13, Input::Timer(Timer::Settle));
+    r.at(90, Input::Timer(Timer::Type));
+    assert_eq!(r.p.state(), TurnState::Idle);
+    assert_eq!(r.typed(), "/compact\r");
+}
+
 /// [`waiting`], with pid 77 gone while a turn runs (from 20 s).
 fn fired_during_a_turn() -> Run {
     let (mut r, _) = waiting(Duration::from_hours(12));

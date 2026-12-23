@@ -46,6 +46,8 @@ pub(super) enum Kind {
     Context,
     /// A usage window passed `QUOTA_WARN_AT`.
     Quota,
+    /// Another session is about to switch the account.
+    Switch,
     /// Something the wrapper did failed.
     Failure,
 }
@@ -73,7 +75,7 @@ impl Notice {
         match self.kind {
             Kind::Context | Kind::Quota => NOTICE_MAX,
             // A failure asks for nothing: once is enough.
-            Kind::Failure => 1,
+            Kind::Failure | Kind::Switch => 1,
         }
     }
 
@@ -199,7 +201,11 @@ impl Planner {
             }
             HookKind::UserPromptSubmit { .. } | HookKind::PostToolUse => {
                 let mut texts = Vec::new();
-                if let Some(m) = self.take_due_message() {
+                // Held for a switch, it stays due: a request drops it, and
+                // without one the task goes on after the switch.
+                if !self.held_for_switch()
+                    && let Some(m) = self.take_due_message()
+                {
                     out.push(Action::Log(format!(
                         "a turn is running: given to it as context, not typed: {m}"
                     )));

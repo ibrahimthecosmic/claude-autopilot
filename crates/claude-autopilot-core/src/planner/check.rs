@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use super::gather::{SwitchRecord, Want};
 use super::limits::Cswap;
 use super::{Action, Planner, Timer};
 use crate::cswap::{self, Choice, Current};
@@ -26,7 +27,9 @@ pub const CYCLE_MAX: u8 = 3;
 
 /// Where a running check is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
+    /// Waiting for the other sessions to be ready.
+    Gathering,
     /// Waiting for the switch lock.
     Locking,
     /// `cswap status` runs.
@@ -58,7 +61,9 @@ enum Next {
 /// A running account check.
 #[derive(Debug, Clone)]
 pub(super) struct Check {
-    step: Step,
+    pub(super) step: Step,
+    /// The switch the peers are told of, until the check ends.
+    pub(super) want: Option<Want>,
     purpose: Purpose,
     /// Switch straight to this account (switching back after an
     /// authentication failure); no status or list.
@@ -136,7 +141,13 @@ impl Planner {
         if !std::mem::take(&mut self.limits.back_probe) || self.limits.check.is_some() {
             return;
         }
-        if self.switch_back_due(wall) {
+        if self.switch_back_due(wall) && !self.peers_light() {
+            out.push(Action::Log(
+                "switch-back put off: another session has a large context".into(),
+            ));
+            // A crashed peer must not put it off for ever.
+            out.push(Action::ReadPeers);
+        } else if self.switch_back_due(wall) {
             out.push(Action::Log(
                 "switch-back due: a higher-ranked account may have reset".into(),
             ));
@@ -163,13 +174,40 @@ impl Planner {
         now: Duration,
         out: &mut Vec<Action>,
     ) {
+        let want = if forced.is_none() && purpose != Purpose::Back {
+            self.new_want(now)
+        } else {
+            None
+        };
         self.limits.check = Some(Check {
-            step: Step::Locking,
+            step: if want.is_some() {
+                Step::Gathering
+            } else {
+                Step::Locking
+            },
+            want,
             purpose,
             forced,
             give_up_at: now + LOCK_WAIT,
         });
-        out.push(Action::Lock);
+        if want.is_some() {
+            out.push(Action::Log(format!(
+                "gathering: {} other session(s) to get ready for the switch",
+                self.gather.peers.len()
+            )));
+            out.push(Action::ReadPeers);
+        } else {
+            out.push(Action::Lock);
+        }
+    }
+
+    /// Gathering is over: the check goes on with the switch lock.
+    pub(super) fn lock_for_check(&mut self, now: Duration, out: &mut Vec<Action>) {
+        if let Some(c) = &mut self.limits.check {
+            c.step = Step::Locking;
+            c.give_up_at = now + LOCK_WAIT;
+            out.push(Action::Lock);
+        }
     }
 
     /// The answer to [`Action::Lock`].
@@ -222,7 +260,7 @@ impl Planner {
             Some(Step::Status) => cmd == Cswap::Status,
             Some(Step::List) => cmd == Cswap::List,
             Some(Step::Switch { to, .. }) => cmd == Cswap::Switch(*to),
-            Some(Step::Locking) | None => false,
+            Some(Step::Gathering | Step::Locking) | None => false,
         }
     }
 
@@ -293,6 +331,11 @@ impl Planner {
                     self.limits.switched_from = if back { None } else { from };
                     self.switched_to(to, out);
                     self.arm_dialog(to);
+                    out.push(Action::RecordSwitch(SwitchRecord {
+                        to,
+                        email: self.limits.email.clone(),
+                        times: self.limits.switches.clone(),
+                    }));
                     if let Some(until) = until {
                         self.start_limit_wait(until, now, out);
                     }
@@ -420,9 +463,9 @@ impl Planner {
     }
 
     /// Ends the check, the lock released; a failure is noticed.
-    fn end_check(&mut self, failure: Option<&str>, out: &mut Vec<Action>) {
+    pub(super) fn end_check(&mut self, failure: Option<&str>, out: &mut Vec<Action>) {
         if let Some(c) = self.limits.check.take()
-            && c.step != Step::Locking
+            && !matches!(c.step, Step::Gathering | Step::Locking)
         {
             out.push(Action::Unlock);
         }

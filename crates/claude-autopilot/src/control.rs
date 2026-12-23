@@ -2,17 +2,15 @@
 //!
 //! Everything here is non-blocking and driven by the relay's `poll`: the
 //! listener, a timerfd on `CLOCK_BOOTTIME`, the policy file's watch, the
-//! wait's watches, a running cswap command and each open connection are
+//! wait's watches, the peer files' watch, a running cswap command and each open connection are
 //! polled with the terminal and the pty.
 //! Spec: specs/autopilot.md "Processes and channels", "Clocks";
-//! specs/accounts.md "Reading it in the wrapper".
+//! specs/accounts.md "Reading it in the wrapper"; specs/switching.md "Peer files".
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, IoSliceMut, Write};
-use std::mem::MaybeUninit;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,14 +21,15 @@ use claude_autopilot_core::planner::{Action, Input, Key, Planner, Timer, Watch};
 use claude_autopilot_core::policy::PolicyRead;
 use claude_autopilot_core::protocol::{Event, MAX_LINE, Message, Reply, Request};
 use claude_autopilot_core::screen::Screen;
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
 use rustix::time::{
     ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
 };
 
 use crate::config_file;
+use crate::conn::{Conn, ReadOutcome, bind, read_conn};
 use crate::cswap::{Done, Job, Running, SwitchLock};
 use crate::log::Log;
+use crate::peers::Peers;
 use crate::policy_file::{self, PolicyWatch};
 use crate::runtime;
 use crate::settings;
@@ -55,26 +54,6 @@ fn boot_now() -> Duration {
         u64::try_from(t.tv_sec).unwrap_or(0),
         u32::try_from(t.tv_nsec).unwrap_or(0),
     )
-}
-
-struct Conn {
-    stream: UnixStream,
-    buf: Vec<u8>,
-    deadline: Duration,
-    /// Descriptors that came with the message (a `--wait-pid` pidfd).
-    fds: Vec<OwnedFd>,
-}
-
-/// What reading a connection gave.
-enum ReadOutcome {
-    /// Nothing complete yet.
-    Pending,
-    /// One message line.
-    Line(Vec<u8>),
-    /// Closed before sending anything.
-    Closed,
-    /// Longer than [`MAX_LINE`].
-    TooLong,
 }
 
 /// The wrapper's control channel.
@@ -112,6 +91,8 @@ pub struct Control {
     policy_watch: Option<PolicyWatch>,
     /// What the policy file read last, so the planner hears only of changes.
     policy_last: Option<PolicyRead>,
+    /// The user's other wrappers (`None`: this one switches alone).
+    peers: Option<Peers>,
 }
 
 impl Control {
@@ -199,7 +180,9 @@ impl Control {
                     policy_path: policy_file::path(),
                     policy_watch: None,
                     policy_last: None,
+                    peers: None,
                 };
+                c.join_peers(&dir);
                 c.watch_policy();
                 c.reload_policy();
                 let actions = c.planner.start();
@@ -268,17 +251,52 @@ impl Control {
         self.apply(Input::Policy(read));
     }
 
+    /// Joins the user's other wrappers; a failure is logged and this one
+    /// switches alone.
+    fn join_peers(&mut self, runtime: &Path) {
+        let pid = std::process::id();
+        self.planner.set_pid(pid);
+        match Peers::join(runtime, pid) {
+            Ok(mut p) => {
+                let times = p.new_record(boot_now()).map(|r| r.times);
+                self.peers = Some(p);
+                if let Some(t) = times {
+                    self.apply(Input::SwitchTimes(t));
+                }
+                self.read_peers();
+            }
+            Err(e) => self.log.line(&format!("no peers: {e}; switching alone")),
+        }
+    }
+
+    /// Tells the planner of a new switch, then of the live peers: a want
+    /// that is gone because of the switch comes after it.
+    fn read_peers(&mut self) {
+        let Some(p) = &mut self.peers else {
+            return;
+        };
+        // Peers first off the disk, so a record written in between is seen.
+        let live = p.read();
+        if let Some(r) = p.new_record(boot_now()) {
+            self.apply(Input::Switched(r));
+        }
+        self.apply(Input::Peers(live));
+    }
+
     fn accepting(&self) -> bool {
         self.conns.len() < MAX_CONNS
     }
 
     /// The descriptors to poll for input, in the order [`Self::on_ready`]
-    /// expects them: the timer, the policy file's watch, the listener
+    /// expects them: the timer, the policy file's watch, the peers' watch, the listener
     /// (while there is room), the wait's watches, then each connection.
     pub fn poll_fds(&self) -> Vec<BorrowedFd<'_>> {
         let mut v = vec![self.timer.as_fd()];
         if let Some(w) = &self.policy_watch {
             v.push(w.poll_fd());
+        }
+        if let Some(p) = &self.peers {
+            v.push(p.poll_fd());
         }
         if self.accepting() {
             v.push(self.listener.as_fd());
@@ -314,6 +332,7 @@ impl Control {
         let mut it = ready.iter().copied();
         let timer_ready = it.next().unwrap_or(false);
         let policy_ready = self.policy_watch.is_some() && it.next().unwrap_or(false);
+        let peers_ready = self.peers.is_some() && it.next().unwrap_or(false);
         let listener_ready = accepting && it.next().unwrap_or(false);
         let watch_ready: Vec<bool> = it.by_ref().take(self.watches.poll_fds().len()).collect();
         let running_fds = self.running.as_ref().map_or(0, |r| r.poll_fds().len());
@@ -337,6 +356,9 @@ impl Control {
             if changed {
                 self.reload_policy();
             }
+        }
+        if peers_ready && self.peers.as_ref().is_some_and(Peers::on_ready) {
+            self.read_peers();
         }
         for f in self.watches.on_ready(&watch_ready) {
             self.fired(f);
@@ -531,6 +553,7 @@ impl Control {
         let mut rearm = false;
         let mut reply = Reply::Ok;
         let mut later = Vec::new();
+        let mut read_peers = false;
         for a in actions {
             match a {
                 Action::Log(text) => self.log.line(&text),
@@ -595,6 +618,18 @@ impl Control {
                     self.lock.release();
                     self.log.line("switch lock released");
                 }
+                Action::Publish(state) => {
+                    if let Some(Err(e)) = self.peers.as_ref().map(|p| p.publish(&state)) {
+                        self.log.line(&format!("cannot write the peer file: {e}"));
+                    }
+                }
+                Action::RecordSwitch(r) => {
+                    if let Some(Err(e)) = self.peers.as_mut().map(|p| p.record(&r)) {
+                        self.log
+                            .line(&format!("cannot write the switch record: {e}"));
+                    }
+                }
+                Action::ReadPeers => read_peers = true,
                 Action::ReadScreen => later.push(Input::Screen(self.screen.text())),
             }
         }
@@ -604,6 +639,9 @@ impl Control {
         // The planner is not re-entered while its actions run.
         for input in later {
             self.apply(input);
+        }
+        if read_peers {
+            self.read_peers();
         }
         reply
     }
@@ -718,77 +756,11 @@ impl Drop for Control {
     }
 }
 
-/// Listens on `path`, mode 0600. A file of that name can only be a dead
-/// process's leftover (the name is this process's pid), so it is removed.
-fn bind(path: &Path) -> io::Result<UnixListener> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
-}
-
-fn read_conn(c: &mut Conn) -> ReadOutcome {
-    let mut chunk = [0u8; 8192];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    loop {
-        if let Some(nl) = c.buf.iter().position(|&b| b == b'\n') {
-            c.buf.truncate(nl);
-            return ReadOutcome::Line(std::mem::take(&mut c.buf));
-        }
-        if c.buf.len() > MAX_LINE {
-            return ReadOutcome::TooLong;
-        }
-        let mut cmsg = RecvAncillaryBuffer::new(&mut space);
-        let got = rustix::net::recvmsg(
-            &c.stream,
-            &mut [IoSliceMut::new(&mut chunk)],
-            &mut cmsg,
-            RecvFlags::CMSG_CLOEXEC,
-        );
-        for msg in cmsg.drain() {
-            if let RecvAncillaryMessage::ScmRights(fds) = msg {
-                c.fds.extend(fds);
-            }
-        }
-        match got.map(|r| r.bytes) {
-            Ok(0) if c.buf.is_empty() => return ReadOutcome::Closed,
-            // A client may end its message by closing instead of a newline.
-            Ok(0) => return ReadOutcome::Line(std::mem::take(&mut c.buf)),
-            Ok(n) => c.buf.extend_from_slice(&chunk[..n]),
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return ReadOutcome::Pending,
-        }
-    }
-}
-
 /// The planner's input for a finished child.
 fn input_of((job, result): Done) -> Input {
     match job {
         Job::Cswap(c) => Input::Cswap(c, result),
         Job::Logind => Input::Logind(result),
         Job::PowerOff => Input::PoweredOff(result.map(|_| ())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stale_socket_file_is_replaced() {
-        let d = std::env::temp_dir().join(format!("ca-control-{}", std::process::id()));
-        std::fs::create_dir_all(&d).expect("temp dir");
-        let path = d.join("1.sock");
-        std::fs::write(&path, b"left by a dead process").expect("stale file");
-        let l = bind(&path).expect("binds over the stale file");
-        let meta = std::fs::metadata(&path).expect("socket exists");
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        drop(l);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

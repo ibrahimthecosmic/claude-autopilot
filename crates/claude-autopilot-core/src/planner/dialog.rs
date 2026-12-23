@@ -103,7 +103,13 @@ impl Planner {
         self.dialog.is_some()
     }
 
-    /// The wrapper switched to `to`: the next submit may meet the dialog.
+    /// Whether the dialog is on the screen. Only armed is no reason to hold
+    /// a poweroff back: a session with nothing to submit never meets it.
+    pub(super) fn dialog_showing(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|a| a.seen_at.is_some())
+    }
+
+    /// A wrapper switched to `to`: the next submit may meet the dialog.
     pub(super) fn arm_dialog(&mut self, to: u64) {
         self.dialog = Some(Armed {
             to,

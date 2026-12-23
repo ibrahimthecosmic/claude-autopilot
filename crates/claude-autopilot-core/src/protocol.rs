@@ -38,7 +38,7 @@ pub enum Event {
 pub enum Request {
     /// The state, the last snapshot's figures and the log path; changes nothing.
     Status,
-    /// Compact, then continue or wait.
+    /// Compact, then continue, wait or stop.
     Compact(Compact),
     /// Drop the pending request, any wait and any poweroff.
     Cancel,

@@ -15,7 +15,7 @@ limit.
 > a file to appear or a timeout. Past the handoff threshold it tells Claude
 > to hand off. Near a usage limit it compacts, then switches to an
 > account with quota left (`cswap switch`), answering Claude Code's
-> "session belongs to another account" prompt after its own switch, or
+> "session belongs to another account" prompt after a switch it or another wrapped session made, or
 > waits for the reset. Started with poweroff allowed, it powers the machine
 > off when Claude asks, once Claude's last turn has ended and nothing is
 > left running. Ctrl-Z and `fg` suspend and resume the session as with
@@ -124,6 +124,14 @@ over SSH). `request poweroff` asks logind and says so up front if either
 is missing. After it, the countdown (`POWEROFF_DELAY`) starts each time
 the session goes idle with nothing pending; any turn or key stops it
 until the next idle. `claude-autopilot request cancel` drops it.
+
+**Several sessions.** An account switch moves every session you have open.
+Wrapped sessions therefore get ready first: one that is working or idle with
+a large context is asked to write its handoff and compact, for at most 10
+minutes, then one of them switches and all go on. A session you typed in
+during the last 10 minutes is left alone, and so is one idle for over an
+hour. `claude-autopilot request cancel` takes a session out of it. Claude
+Code sessions started without the wrapper are moved as they are.
 
 **Accounts.** By default every cswap account is alike: at the limit the
 wrapper moves to the one with the most quota left. To keep an account off

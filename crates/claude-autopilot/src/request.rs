@@ -30,7 +30,7 @@ pub fn run(args: &[String]) -> u8 {
         Err(e) => {
             eprintln!(
                 "claude-autopilot request: {e}\n\
-                 usage: claude-autopilot request compact [--then continue|wait] [--wait-pid N] \
+                 usage: claude-autopilot request compact [--then continue|wait|stop] [--wait-pid N] \
                  [--wait-file PATH] [--timeout DUR] [--handoff PATH] (--file F | stdin)\n       \
                  claude-autopilot request cancel\n       \
                  claude-autopilot request poweroff"
